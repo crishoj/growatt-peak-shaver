@@ -63,9 +63,10 @@ const STRINGS = {
     manual: "Manuel tilstand: <b>{mode}</b>",
     manual_until: "Går tilbage til {auto} kl. {t}", manual_until_full: " eller når batteriet er fuldt",
     waiting: "Venter på elpriser …",
-    not_profitable: "I dag kan det ikke betale sig at lade fra elnettet – prisforskellen er for lille.",
-    plan_charge: "Lader {range}, når strømmen er billigst ({price})",
-    plan_use: "Bruger strømmen {range}, når den er dyrest ({price})",
+    not_profitable: "Ingen opladning fra elnettet planlagt – prisforskellen er for lille.",
+    day_tonight: "i nat ", day_tomorrow: "i morgen ", day_today: "",
+    plan_charge: "Lader {day}{range}, når strømmen er billigst ({price})",
+    plan_use: "Bruger strømmen {day}{range}, når den er dyrest ({price})",
     saving: "Forventet besparelse ca. {amount}",
     summary_cycle: "Lader {kwh} kWh for ca. {cost} · bruges når strømmen koster ca. {value} · besparelse ca. <b>{net}</b>",
     summary_use: "Batteriet dækker ca. {kwh} kWh (værdi ca. {value})",
@@ -90,9 +91,10 @@ const STRINGS = {
     manual: "Manual mode: <b>{mode}</b>",
     manual_until: "Returns to {auto} at {t}", manual_until_full: " or when the battery is full",
     waiting: "Waiting for prices …",
-    not_profitable: "Charging from the grid doesn't pay today – the price difference is too small.",
-    plan_charge: "Charging {range}, when power is cheapest ({price})",
-    plan_use: "Using it {range}, when power is most expensive ({price})",
+    not_profitable: "No charging from the grid planned – the price difference is too small.",
+    day_tonight: "tonight ", day_tomorrow: "tomorrow ", day_today: "",
+    plan_charge: "Charging {day}{range}, when power is cheapest ({price})",
+    plan_use: "Using it {day}{range}, when power is most expensive ({price})",
     saving: "Expected saving approx. {amount}",
     summary_cycle: "Charges {kwh} kWh for approx. {cost} · used when power costs approx. {value} · saving approx. <b>{net}</b>",
     summary_use: "The battery covers approx. {kwh} kWh (worth approx. {value})",
@@ -361,16 +363,17 @@ class BatteryPlanText extends BatteryBaseCard {
   }
 
   render() {
-    const { rows, sum, ctx } = this.simulate();
+    const { rows, ctx } = this.simulate();
     const st = this.st("actual")?.state;
     const soc = Number(this.st("soc")?.state) || 0;
     const planState = this.st("plan")?.state;
     const contact = this.st("contact")?.state || "";
     const paused = Number(this.st("writes")?.state) >= 12;
     const avg = (rs) => rs.reduce((x, r) => x + r.price, 0) / rs.length;
-    // Describe the next cycle only: the first charge block and the battery use at the first coming peak.
-    const firstBlock = (pred) => {
-      const i = rows.findIndex(pred);
+    // What happens next, in time order: the first battery use at a peak and the first grid charge
+    // (which may belong to the next cycle), plus the saving of the cycle that contains that charge.
+    const firstBlock = (pred, from = 0) => {
+      const i = rows.findIndex((r, k) => k >= from && pred(r));
       if (i < 0) return [];
       const out = [];
       for (let j = i; j < rows.length && pred(rows[j]); j++) out.push(rows[j]);
@@ -378,8 +381,15 @@ class BatteryPlanText extends BatteryBaseCard {
     };
     const atPeak = (r) => r.t.getHours() >= 17 && r.t.getHours() < 21;
     const use = firstBlock((r) => r.state === "use" && atPeak(r));
-    const cycleEnd = use.length ? plus15(use[use.length - 1].t) : null;
-    const charge = firstBlock((r) => r.state === "charge" && (!cycleEnd || r.t < cycleEnd));
+    const charge = firstBlock((r) => r.state === "charge");
+    const chargeEnd = charge.length ? rows.indexOf(charge[charge.length - 1]) + 1 : -1;
+    const useAfterCharge = charge.length ? firstBlock((r) => r.state === "use" && atPeak(r), chargeEnd) : [];
+    // "tonight" for small hours after a peak, "tomorrow" for later the next day, nothing for today
+    const today = new Date().toDateString();
+    const dayWord = (t) => {
+      if (t.toDateString() === today) return this.t("day_today");
+      return this.t(t.getHours() < 7 ? "day_tonight" : "day_tomorrow");
+    };
 
     let head;
     if (st === "charge") head = this.t("head_charge");
@@ -396,22 +406,16 @@ class BatteryPlanText extends BatteryBaseCard {
     } else if (planState !== "planned" && planState !== "not_profitable") {
       lines.push(this.t("waiting"));
     } else {
-      if (planState === "not_profitable") lines.push(this.t("not_profitable"));
-      if (planState === "planned" && charge.length) {
-        lines.push(this.t("plan_charge", { range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) }));
-      }
-      if (use.length) {
-        lines.push(this.t("plan_use", { range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) }));
-      }
-      // saving for this cycle: what the charge costs vs what the battery's energy is worth at the peak
-      const cyc = rows.filter((r) => !cycleEnd || r.t < cycleEnd);
-      let cost = 0, value = 0, kwh = 0;
-      cyc.forEach((r, i) => {
-        const d = (((cyc[i + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
-        if (r.state === "charge" && d > 0) { cost += d * r.price; kwh += d; }
-        if (r.state === "use" && d < 0) value += -d * r.price;
-      });
-      if (kwh > 0.1 && value - cost > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(value - cost, 0) })}</span>`);
+      const items = [];
+      if (use.length) items.push([use[0].t, this.t("plan_use", { day: dayWord(use[0].t), range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) })]);
+      if (charge.length) items.push([charge[0].t, this.t("plan_charge", { day: dayWord(charge[0].t), range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) })]);
+      items.sort((a, b) => a[0] - b[0]).forEach(([, l]) => lines.push(l));
+      if (!charge.length) lines.push(this.t("not_profitable"));
+      // saving of the cycle with the charge: its cost vs the value of the energy at the following peak
+      const delta = (r) => (((rows[rows.indexOf(r) + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
+      const cost = charge.reduce((x, r) => x + Math.max(0, delta(r)) * r.price, 0);
+      const value = useAfterCharge.reduce((x, r) => x + Math.max(0, -delta(r)) * r.price, 0);
+      if (cost > 0 && value - cost > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(value - cost, 0) })}</span>`);
     }
     const who = contact ? this.t("paused_call", { name: contact }) : this.t("paused_setup");
 
