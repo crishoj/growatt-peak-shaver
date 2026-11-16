@@ -1,5 +1,7 @@
 #!/bin/sh
 # Touchscreen kiosk: wait for Home Assistant, then show the "Strøm" dashboard full-screen.
+# --force-dark-mode makes the page see prefers-color-scheme: dark, so HA's default theme renders dark
+# (on this screen only — other browsers keep following their own setting).
 # Started from ~/.config/labwc/autostart via lwrespawn (restarts it if Chromium exits).
 URL="http://localhost:8123/dashboard-strom/nu"
 
@@ -10,6 +12,7 @@ done
 
 /usr/bin/chromium \
   --kiosk \
+  --force-dark-mode \
   --noerrdialogs \
   --disable-infobars \
   --no-first-run \
