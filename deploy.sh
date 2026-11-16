@@ -20,6 +20,7 @@ FILES=(
   "homeassistant/config/packages/prices.yaml:homeassistant/config/packages/prices.yaml"
   "homeassistant/config/packages/battery_control.yaml:homeassistant/config/packages/battery_control.yaml"
   "homeassistant/config/packages/peak_shaving.yaml:homeassistant/config/packages/peak_shaving.yaml"
+  "homeassistant/config/packages/savings.yaml:homeassistant/config/packages/savings.yaml"
   "homeassistant/config/www/battery-plan-card.js:homeassistant/config/www/battery-plan-card.js"
   "pi/bin/kiosk.sh:bin/kiosk.sh"
   "pi/labwc/autostart:.config/labwc/autostart"

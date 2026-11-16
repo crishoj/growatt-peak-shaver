@@ -1,0 +1,99 @@
+# What the battery charged from the grid, what that cost, what its energy was worth — and the saving.
+#
+#   cost   = Σ (grid charge power × price at that moment)          — only while the inverter is in "charge"
+#   value  = Σ (battery discharge power × price at that moment)    — what the house didn't have to buy
+#   saving = value − cost
+#
+# Approximation: solar charging is counted as free (in winter it is ~0) and the house is assumed to
+# have bought every kWh the battery delivered at the current price. Daily figures for the dashboard come
+# from long-term statistics of the cumulative sensors below (statistics-graph, period: day).
+
+template:
+  - sensor:
+      - name: Battery grid charge power
+        unique_id: battery_grid_charge_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: >-
+          {{ states('sensor.growatt_battery_charge_power') | float(0)
+             if is_state('sensor.battery_actual_state', 'charge') else 0 }}
+
+      - name: Battery grid charge cost rate
+        unique_id: battery_grid_charge_cost_rate
+        unit_of_measurement: DKK/h
+        state_class: measurement
+        state: >-
+          {{ (states('sensor.battery_grid_charge_power') | float(0) / 1000
+              * states('sensor.electricity_price') | float(0)) | round(4) }}
+
+      - name: Battery discharge value rate
+        unique_id: battery_discharge_value_rate
+        unit_of_measurement: DKK/h
+        state_class: measurement
+        state: >-
+          {{ (states('sensor.growatt_battery_discharge_power') | float(0) / 1000
+              * states('sensor.electricity_price') | float(0)) | round(4) }}
+
+      - name: Battery saving total
+        unique_id: battery_saving_total
+        unit_of_measurement: DKK
+        device_class: monetary
+        state_class: total
+        availability: >-
+          {{ has_value('sensor.battery_discharge_value_total') and has_value('sensor.battery_grid_charge_cost_total') }}
+        state: >-
+          {{ (states('sensor.battery_discharge_value_total') | float(0)
+              - states('sensor.battery_grid_charge_cost_total') | float(0)) | round(2) }}
+
+sensor:
+  - platform: integration
+    name: Battery grid charge energy
+    unique_id: battery_grid_charge_energy
+    source: sensor.battery_grid_charge_power
+    unit_prefix: k
+    round: 3
+    method: left
+    max_sub_interval: {minutes: 5}
+
+  - platform: integration
+    name: Battery grid charge cost total
+    unique_id: battery_grid_charge_cost_total
+    source: sensor.battery_grid_charge_cost_rate
+    round: 3
+    method: left
+    max_sub_interval: {minutes: 5}
+
+  - platform: integration
+    name: Battery discharge value total
+    unique_id: battery_discharge_value_total
+    source: sensor.battery_discharge_value_rate
+    round: 3
+    method: left
+    max_sub_interval: {minutes: 5}
+
+homeassistant:
+  customize:
+    # integration sensors don't set these for a DKK/h source; long-term statistics need them
+    sensor.battery_grid_charge_cost_total:
+      device_class: monetary
+      state_class: total
+    sensor.battery_discharge_value_total:
+      device_class: monetary
+      state_class: total
+
+# Saving today / this month. net_consumption: the saving dips while charging (the cost comes first)
+# and rises at the peak, so negative changes must count.
+utility_meter:
+  battery_saving_daily:
+    name: Battery saving daily
+    unique_id: battery_saving_daily
+    source: sensor.battery_saving_total
+    cycle: daily
+    net_consumption: true
+  battery_saving_monthly:
+    name: Battery saving monthly
+    unique_id: battery_saving_monthly
+    source: sensor.battery_saving_total
+    cycle: monthly
+    net_consumption: true
