@@ -33,7 +33,7 @@
                    states["input_select.battery_mode"] = { ...states["input_select.battery_mode"], state: data.option, last_updated: String(Date.now()) };
                    card.hass = { ...hass, states: { ...states } }; } };
   const card = document.createElement("battery-panel-card");
-  card.setConfig({ hours: 24 });
+  card.setConfig({});
   document.getElementById("wrap").appendChild(card);
   card.hass = hass;
 })();

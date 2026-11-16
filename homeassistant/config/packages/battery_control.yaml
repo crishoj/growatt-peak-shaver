@@ -49,7 +49,11 @@ input_datetime:
     has_time: true
 
 template:
-  # ---------- The plan: recomputed every 15 min and when prices update ----------
+  # ---------- The plans: one per coming 17-21 peak with known prices; recomputed every 15 min ----------
+  # Each plan covers the period from the end of the previous peak (or now) up to its own peak:
+  #   - charge in the cheapest contiguous block inside the inverter's Battery First window, if that pays
+  #   - hold the charge whenever the price is below hold_below (with hysteresis, see the desired state)
+  # plans[0] is the plan in force now; later plans are previews (the dashboard draws them all).
   - trigger:
       - trigger: time_pattern
         minutes: "/15"
@@ -60,38 +64,59 @@ template:
         attribute: prices
     action:
       - variables:
-          plan: >-
+          plans: >-
             {% set cap = 6.5 %}{% set pw = 4.0 %}{% set eff = 0.85 %}{% set margin = 0.15 %}
             {% set n = ((0.9 * cap / pw * 4) | round(0, 'ceil') | int) + 1 %}
             {% set q = state_attr('sensor.electricity_price', 'prices') or [] %}
             {% set nowk = now().strftime('%Y-%m-%dT%H:') ~ '%02d' | format(now().minute // 15 * 15) ~ ':00' %}
-            {% set peak_day = now().strftime('%Y-%m-%d') if now().hour < 17 else (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
-            {% set ps = peak_day ~ 'T17:00:00' %}{% set pe = peak_day ~ 'T21:00:00' %}
-            {% set peak = q | selectattr('start', '>=', ps) | selectattr('start', '<', pe) | map(attribute='total') | list %}
-            {% set cand = q | selectattr('start', '>=', nowk) | selectattr('start', '<', ps) | list %}
-            {% set ns = namespace(best=none, i=none) %}
-            {% for i in range(0, (cand | count) - n + 1) %}
-              {% set block = cand[i:i + n] %}
-              {% if block | selectattr('start', 'search', 'T00:') | list | count == 0 %}
-                {% set avg = (block | map(attribute='total') | sum) / n %}
-                {% if ns.best is none or avg < ns.best %}{% set ns.best = avg %}{% set ns.i = i %}{% endif %}
+            {# hold/charge only act inside the inverter's Battery First window (minutes since midnight) #}
+            {% set ws = states('sensor.growatt_battery_first_slot1_start_raw') | int(256) %}
+            {% set we = states('sensor.growatt_battery_first_slot1_end_raw') | int(4352) %}
+            {% set wmin = (ws // 256) * 60 + ws % 256 %}{% set wmax = (we // 256) * 60 + we % 256 %}
+            {% set prev = state_attr('sensor.battery_plan', 'plans') or [] %}
+            {% set nd = namespace(days=[]) %}
+            {% for p in q %}{% if p.start[:10] not in nd.days %}{% set nd.days = nd.days + [p.start[:10]] %}{% endif %}{% endfor %}
+            {% set out = namespace(plans=[]) %}
+            {% for d in nd.days %}
+              {% set ps = d ~ 'T17:00:00' %}{% set pe = d ~ 'T21:00:00' %}
+              {% set peak = q | selectattr('start', '>=', ps) | selectattr('start', '<', pe) | map(attribute='total') | list %}
+              {% if ps > nowk and peak | count == 16 %}
+                {% set prev_end = (strptime(d, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d') ~ 'T21:00:00' %}
+                {% set wfrom = [nowk, prev_end] | max %}
+                {% set pavg = (peak | sum) / 16 %}
+                {% set plan = {'peak_day': d, 'window_start': wfrom, 'peak_start': ps, 'peak_price': pavg | round(2),
+                               'hold_below': (pavg - margin) | round(2), 'profitable': false} %}
+                {# #1: once a charge window has started, keep it — re-planning would slide it along with the clock #}
+                {% set kept = prev | selectattr('peak_day', 'eq', d) | selectattr('profitable') | list %}
+                {% if kept and kept[0].charge_start <= nowk < kept[0].charge_end %}
+                  {% set plan = dict(plan, profitable=true, charge_start=kept[0].charge_start, charge_end=kept[0].charge_end,
+                                     charge_price=kept[0].charge_price, saving=kept[0].saving) %}
+                {% else %}
+                  {% set nc = namespace(c=[], best=none, i=none) %}
+                  {% for p in q if wfrom <= p.start < ps %}
+                    {% set m = (p.start[11:13] | int) * 60 + (p.start[14:16] | int) %}
+                    {% if wmin <= m < wmax %}{% set nc.c = nc.c + [p] %}{% endif %}
+                  {% endfor %}
+                  {% for i in range(0, (nc.c | count) - n + 1) %}
+                    {% set block = nc.c[i:i + n] %}
+                    {% set span = (strptime(block[-1].start, '%Y-%m-%dT%H:%M:%S') - strptime(block[0].start, '%Y-%m-%dT%H:%M:%S')).total_seconds() %}
+                    {% if span == (n - 1) * 900 %}
+                      {% set avg = (block | map(attribute='total') | sum) / n %}
+                      {% if nc.best is none or avg < nc.best %}{% set nc.best = avg %}{% set nc.i = i %}{% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if nc.i is not none %}
+                    {% set ce = (strptime(nc.c[nc.i + n - 1].start, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
+                    {% set gain = eff * pavg - nc.best %}
+                    {% set plan = dict(plan, profitable=gain > margin, charge_start=nc.c[nc.i].start, charge_end=ce,
+                                       charge_price=nc.best | round(2), saving=(gain * 0.9 * cap) | round(0) | int) %}
+                  {% endif %}
+                {% endif %}
+                {% set out.plans = out.plans + [plan] %}
               {% endif %}
             {% endfor %}
-            {% if peak | count == 16 %}
-              {% set pavg = (peak | sum) / 16 %}
-              {% set out = {'ok': true, 'profitable': false, 'peak_start': ps, 'peak_price': pavg | round(2),
-                            'hold_below': (pavg - margin) | round(2)} %}
-              {% if ns.i is not none %}
-                {% set last = cand[ns.i + n - 1].start %}
-                {% set ce = (strptime(last, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
-                {% set gain = eff * pavg - ns.best %}
-                {% set out = dict(out, profitable=gain > margin, charge_start=cand[ns.i].start, charge_end=ce,
-                                  charge_price=ns.best | round(2), saving=(gain * 0.9 * cap) | round(0) | int) %}
-              {% endif %}
-              {{ out }}
-            {% else %}
-              {{ {'ok': false} }}
-            {% endif %}
+            {{ out.plans }}
+          current: "{{ plans[0] if plans else {} }}"
     sensor:
       - name: Battery plan
         unique_id: battery_plan
@@ -99,19 +124,22 @@ template:
         # waiting (no peak prices yet) | planned (a grid charge pays) | not_profitable (no grid charge;
         # the battery is still held for the peak whenever the current price is below hold_below)
         state: >-
-          {% if not plan.ok %}waiting
-          {% elif not plan.profitable %}not_profitable
-          {% else %}planned{% endif %}
+          {% if not current %}waiting
+          {% elif current.profitable %}planned
+          {% else %}not_profitable{% endif %}
         attributes:
-          ok: "{{ plan.ok }}"
-          profitable: "{{ plan.get('profitable', false) }}"
-          charge_start: "{{ plan.get('charge_start') }}"
-          charge_end: "{{ plan.get('charge_end') }}"
-          peak_start: "{{ plan.get('peak_start') }}"
-          charge_price: "{{ plan.get('charge_price') }}"
-          peak_price: "{{ plan.get('peak_price') }}"
-          hold_below: "{{ plan.get('hold_below') }}"
-          saving: "{{ plan.get('saving') }}"
+          # the plan in force now (flattened for templates) …
+          ok: "{{ current != {} }}"
+          profitable: "{{ current.get('profitable', false) }}"
+          charge_start: "{{ current.get('charge_start') }}"
+          charge_end: "{{ current.get('charge_end') }}"
+          peak_start: "{{ current.get('peak_start') }}"
+          charge_price: "{{ current.get('charge_price') }}"
+          peak_price: "{{ current.get('peak_price') }}"
+          hold_below: "{{ current.get('hold_below') }}"
+          saving: "{{ current.get('saving') }}"
+          # … and all known plans, for the dashboard
+          plans: "{{ plans }}"
 
   # ---------- What the inverter should be doing right now ----------
   - sensor:

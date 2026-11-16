@@ -8,7 +8,6 @@ views:
     cards:
       - type: custom:battery-panel-card
         language: da
-        hours: 24
 
   - title: Detaljer
     path: detaljer

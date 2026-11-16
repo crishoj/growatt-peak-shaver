@@ -9,22 +9,22 @@
 // Options (all cards):
 //   language: da | en           default: the Home Assistant user's language, falling back to English
 //   currency: kr                shown after prices
-//   hours: 24                   graph horizon
+//   hours: auto                 graph horizon: "auto" = to the end of the last day with prices (min 24 h), or a number
 //   capacity_kwh / charge_kw / house_kw / min_soc   simulation parameters (defaults measured on the reference system)
 //   entities: { key: entity_id }  override any entity id from DEFAULT_ENTITIES
 //
 // The backend (packages/*.yaml) only deals in codes and numbers; every user-facing string is in STRINGS below.
-// The simulation mirrors sensor.battery_desired_state in packages/battery_control.yaml.
+// Planning happens only in the backend (sensor.battery_plan → attributes.plans, one per coming peak); the cards
+// apply those plans quarter by quarter, mirroring sensor.battery_desired_state, and simulate the battery level.
 
 const DEFAULTS = {
-  hours: 24,
+  hours: "auto",
   currency: "kr",
   capacity_kwh: 6.5, // usable kWh per 100 % SOC (measured)
   charge_kw: 4.0,    // grid charge power (measured)
   house_kw: 2.0,     // typical winter consumption the battery covers when in use
   min_soc: 10,
-  margin: 0.15,      // start holding when the price is at least this much below the coming peak price…
-  hold_band: 0.05,   // …and keep holding until it is within this much of it (hysteresis, as in the backend)
+  hold_band: 0.05,   // keep holding until the price is within this much of the peak price (hysteresis, as in the backend)
   compact: false,
   summary: true,
 };
@@ -186,24 +186,23 @@ class BatteryBaseCard extends HTMLElement {
     return this.t("range", short ? { a: pad(a.getHours()), b: pad(b.getHours()) } : { a: hm(a), b: hm(b) });
   }
 
-  // What the inverter will be doing at time t (mirrors battery_desired_state + the inverter's time window).
+  // What the inverter will be doing at time t: the backend plan covering t, applied like battery_desired_state,
+  // limited to the inverter's Battery First window.
   stateAt(t, price, ctx, prev) {
     const h = t.getHours();
+    const k = key(t);
     let mode = ctx.mode;
     if (mode !== "auto" && ctx.manualUntil && t >= ctx.manualUntil) mode = "auto";
     let want;
     if (["normal", "hold", "charge"].includes(mode)) want = mode;
     else if (h >= 17 && h < 21) want = "normal";
-    else if (ctx.plan.profitable && ctx.plan.charge_start <= key(t) && key(t) < ctx.plan.charge_end) want = "charge";
     else {
-      // hold if the price now is clearly below the next 17-21 peak (today's before 17, else tomorrow's)
-      const d = new Date(t);
-      if (h >= 21) d.setDate(d.getDate() + 1);
-      const peak = ctx.peakAvg[key(d).slice(0, 10)];
-      const c = this._config;
-      want = peak !== undefined && (price < peak - c.margin || (prev === "hold" && price < peak - c.hold_band)) ? "hold" : "normal";
+      const p = ctx.plans.find((pl) => pl.window_start <= k && k < pl.peak_start);
+      if (!p) want = "normal";
+      else if (p.profitable && p.charge_start <= k && k < p.charge_end) want = "charge";
+      else if (price < p.hold_below || (prev === "hold" && price < p.peak_price - this._config.hold_band)) want = "hold";
+      else want = "normal";
     }
-    // hold/charge only act inside the Battery First window; outside it the battery is used.
     const m = h * 60 + t.getMinutes();
     if (want !== "normal" && !(m >= ctx.winStart && m <= ctx.winEnd)) want = "normal";
     return want;
@@ -221,18 +220,13 @@ class BatteryBaseCard extends HTMLElement {
       plan: this.st("plan")?.attributes || {},
       winStart: Math.floor(rawStart / 256) * 60 + (rawStart % 256),
       winEnd: Math.floor(rawEnd / 256) * 60 + (rawEnd % 256),
-      peakAvg: {},
+      plans: this.st("plan")?.attributes?.plans || [],
     };
-    // average 17-21 price per day (only days with all 16 quarters known)
-    const byDay = {};
-    for (const p of prices) {
-      const h = Number(p.start.slice(11, 13));
-      if (h >= 17 && h < 21) (byDay[p.start.slice(0, 10)] ||= []).push(p.total);
-    }
-    for (const [d, v] of Object.entries(byDay)) if (v.length === 16) ctx.peakAvg[d] = v.reduce((a, b) => a + b, 0) / 16;
     const q0 = new Date();
     q0.setMinutes(Math.floor(q0.getMinutes() / 15) * 15, 0, 0);
-    const quarters = prices.filter((p) => p.start >= key(q0)).slice(0, c.hours * 4);
+    const ahead = prices.filter((p) => p.start >= key(q0));
+    const limit = c.hours === "auto" ? Math.max(96, ahead.length) : Number(c.hours) * 4;
+    const quarters = ahead.slice(0, limit);
 
     let soc = Number(this.st("soc")?.state) || c.min_soc;
     let prev = this.st("actual")?.state;
@@ -245,8 +239,10 @@ class BatteryBaseCard extends HTMLElement {
       else if (st === "normal") soc = Math.max(c.min_soc, soc - ((c.house_kw * QUARTER_H) / c.capacity_kwh) * 100);
       // A full battery in "charge" is effectively holding; an empty one in "normal" isn't covering anything.
       let shown = st;
+      const empty = startSoc <= c.min_soc + 0.5;
       if (st === "charge" && startSoc >= 100) shown = "hold";
-      if (st === "normal") shown = startSoc > c.min_soc + 0.5 ? "use" : "normal";
+      if (st === "hold" && empty) shown = "normal"; // holding an empty battery isn't saving anything
+      if (st === "normal") shown = empty ? "normal" : "use";
       return { t, price: p.total, state: shown, soc: startSoc };
     });
 
@@ -372,8 +368,18 @@ class BatteryPlanText extends BatteryBaseCard {
     const contact = this.st("contact")?.state || "";
     const paused = Number(this.st("writes")?.state) >= 12;
     const avg = (rs) => rs.reduce((x, r) => x + r.price, 0) / rs.length;
-    const charge = rows.filter((r) => r.state === "charge");
-    const use = rows.filter((r) => r.state === "use" && r.t.getHours() >= 17 && r.t.getHours() < 21);
+    // Describe the next cycle only: the first charge block and the battery use at the first coming peak.
+    const firstBlock = (pred) => {
+      const i = rows.findIndex(pred);
+      if (i < 0) return [];
+      const out = [];
+      for (let j = i; j < rows.length && pred(rows[j]); j++) out.push(rows[j]);
+      return out;
+    };
+    const atPeak = (r) => r.t.getHours() >= 17 && r.t.getHours() < 21;
+    const use = firstBlock((r) => r.state === "use" && atPeak(r));
+    const cycleEnd = use.length ? plus15(use[use.length - 1].t) : null;
+    const charge = firstBlock((r) => r.state === "charge" && (!cycleEnd || r.t < cycleEnd));
 
     let head;
     if (st === "charge") head = this.t("head_charge");
@@ -397,8 +403,15 @@ class BatteryPlanText extends BatteryBaseCard {
       if (use.length) {
         lines.push(this.t("plan_use", { range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) }));
       }
-      const net = sum.useValue - sum.chargeCost;
-      if (sum.chargeKwh > 0.1 && net > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(net, 0) })}</span>`);
+      // saving for this cycle: what the charge costs vs what the battery's energy is worth at the peak
+      const cyc = rows.filter((r) => !cycleEnd || r.t < cycleEnd);
+      let cost = 0, value = 0, kwh = 0;
+      cyc.forEach((r, i) => {
+        const d = (((cyc[i + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
+        if (r.state === "charge" && d > 0) { cost += d * r.price; kwh += d; }
+        if (r.state === "use" && d < 0) value += -d * r.price;
+      });
+      if (kwh > 0.1 && value - cost > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(value - cost, 0) })}</span>`);
     }
     const who = contact ? this.t("paused_call", { name: contact }) : this.t("paused_setup");
 
