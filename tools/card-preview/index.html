@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Offline preview of the dashboard cards with a fake `hass` built from states.json.
+     Serve this folder plus the card file, e.g. from the repo root:  python3 -m http.server 8765
+     then open http://localhost:8765/tools/card-preview/?lang=en&mode=auto&w=800 -->
+<html><head><meta charset="utf-8"><title>Card preview</title>
+<style>
+  body { margin: 0; font-family: Roboto, -apple-system, sans-serif; font-size: 14px; background: #fafafa; color: #212121;
+         --primary-text-color: #212121; --secondary-text-color: #727272; --divider-color: #e0e0e0;
+         --card-background-color: #fff; --error-color: #db4437; --state-icon-color: #44739e; --state-icon-active-color: #fdd835; }
+  #wrap { padding: 8px; box-sizing: border-box; }
+</style>
+<script>
+  // Minimal stand-ins for Home Assistant's own elements.
+  customElements.define("ha-card", class extends HTMLElement { connectedCallback() {
+    this.style.cssText += ";display:block;background:#fff;border:1px solid #e0e0e0;border-radius:12px;"; } });
+  customElements.define("ha-icon", class extends HTMLElement { connectedCallback() {
+    this.textContent = "◉"; this.style.cssText += ";font-size:26px;line-height:1;"; } });
+</script>
+<script src="../../homeassistant/config/www/battery-plan-card.js"></script>
+</head><body><div id="wrap"></div>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  document.getElementById("wrap").style.width = (q.get("w") || "800") + "px";
+  const states = await (await fetch("states.json")).json();
+  // Simulate the new backend codes on top of the live data.
+  states["input_select.battery_mode"].state = q.get("mode") || "auto";
+  if (q.get("plan")) states["sensor.battery_plan"].state = q.get("plan");
+  else if (states["sensor.battery_plan"].attributes.profitable) states["sensor.battery_plan"].state = "planned";
+  if (q.get("paused")) states["counter.battery_inverter_writes_today"].state = "12";
+  const hass = { states, language: q.get("lang") || "da", locale: { language: q.get("lang") || "da" },
+                 callService: (d, s, data) => { console.log("callService", d, s, data);
+                   states["input_select.battery_mode"] = { ...states["input_select.battery_mode"], state: data.option, last_updated: String(Date.now()) };
+                   card.hass = { ...hass, states: { ...states } }; } };
+  const card = document.createElement("battery-panel-card");
+  card.setConfig({ hours: 24 });
+  document.getElementById("wrap").appendChild(card);
+  card.hass = hass;
+})();
+</script></body></html>

@@ -1,3 +1,4 @@
 secrets.yaml
 *.bak*
 .DS_Store
+tools/card-preview/states.json
