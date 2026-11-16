@@ -126,7 +126,11 @@ template:
             {% set price = states('sensor.electricity_price') | float(none) %}
             {% if 17 <= now().hour < 21 %}normal
             {% elif p.get('profitable', false) and p.charge_start <= nowk < p.charge_end %}charge
-            {% elif p.get('ok', false) and price is not none and price < p.hold_below | float(0) %}hold
+            {# hysteresis: start holding below hold_below, keep holding until the price is within hold_band
+               of the peak price — avoids flapping (each flip is an inverter write) when prices hover at the threshold #}
+            {% elif p.get('ok', false) and price is not none
+                    and (price < p.hold_below | float(0)
+                         or (this.state == 'hold' and price < p.peak_price | float(0) - 0.05)) %}hold
             {% else %}normal
             {% endif %}
           {% endif %}

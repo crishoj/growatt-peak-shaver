@@ -23,7 +23,8 @@ const DEFAULTS = {
   charge_kw: 4.0,    // grid charge power (measured)
   house_kw: 2.0,     // typical winter consumption the battery covers when in use
   min_soc: 10,
-  margin: 0.15,      // hold only if the current price is at least this much below the coming peak price
+  margin: 0.15,      // start holding when the price is at least this much below the coming peak price…
+  hold_band: 0.05,   // …and keep holding until it is within this much of it (hysteresis, as in the backend)
   compact: false,
   summary: true,
 };
@@ -186,7 +187,7 @@ class BatteryBaseCard extends HTMLElement {
   }
 
   // What the inverter will be doing at time t (mirrors battery_desired_state + the inverter's time window).
-  stateAt(t, price, ctx) {
+  stateAt(t, price, ctx, prev) {
     const h = t.getHours();
     let mode = ctx.mode;
     if (mode !== "auto" && ctx.manualUntil && t >= ctx.manualUntil) mode = "auto";
@@ -199,7 +200,8 @@ class BatteryBaseCard extends HTMLElement {
       const d = new Date(t);
       if (h >= 21) d.setDate(d.getDate() + 1);
       const peak = ctx.peakAvg[key(d).slice(0, 10)];
-      want = peak !== undefined && price < peak - this._config.margin ? "hold" : "normal";
+      const c = this._config;
+      want = peak !== undefined && (price < peak - c.margin || (prev === "hold" && price < peak - c.hold_band)) ? "hold" : "normal";
     }
     // hold/charge only act inside the Battery First window; outside it the battery is used.
     const m = h * 60 + t.getMinutes();
@@ -233,9 +235,11 @@ class BatteryBaseCard extends HTMLElement {
     const quarters = prices.filter((p) => p.start >= key(q0)).slice(0, c.hours * 4);
 
     let soc = Number(this.st("soc")?.state) || c.min_soc;
+    let prev = this.st("actual")?.state;
     const rows = quarters.map((p) => {
       const t = parseLocal(p.start);
-      const st = this.stateAt(t, p.total, ctx);
+      const st = this.stateAt(t, p.total, ctx, prev);
+      prev = st;
       const startSoc = soc;
       if (st === "charge") soc = Math.min(100, soc + ((c.charge_kw * QUARTER_H * 0.95) / c.capacity_kwh) * 100);
       else if (st === "normal") soc = Math.max(c.min_soc, soc - ((c.house_kw * QUARTER_H) / c.capacity_kwh) * 100);
