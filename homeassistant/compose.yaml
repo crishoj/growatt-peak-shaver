@@ -1,0 +1,18 @@
+services:
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    restart: unless-stopped
+    stop_grace_period: 60s
+    network_mode: host
+    environment:
+      TZ: Europe/Copenhagen
+    volumes:
+      - ./config:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+      # Pass /dev through so HA starts even if the RS485 adapter is unplugged;
+      # the rule below grants access to USB serial devices (ttyUSB*, major 188).
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 188:* rmw"

@@ -1,0 +1,67 @@
+# Growatt SPH 10000TL3 BH-UP over RS485 (port 485-3), READ-ONLY.
+# Register map validated 2026-11-15 against live values and the Growatt portal.
+# Do not add write entities while Growatt AI scheduling is enabled — it overrides them.
+modbus:
+  - name: growatt
+    type: serial
+    method: rtu
+    port: !secret growatt_serial_port   # e.g. /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_XXXXXXXX-if00-port0
+    baudrate: 9600
+    bytesize: 8
+    parity: N
+    stopbits: 1
+    message_wait_milliseconds: 50
+    sensors:
+      # --- Power (W), 32-bit, 0.1 W ---
+      - {name: Growatt PV power, device_address: 1, address: 1, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_pv_power}
+      - {name: Growatt grid import power, device_address: 1, address: 1021, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_grid_import_power}
+      - {name: Growatt grid export power, device_address: 1, address: 1029, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_grid_export_power}
+      - {name: Growatt house consumption, device_address: 1, address: 1037, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_house_consumption}
+      - {name: Growatt battery charge power, device_address: 1, address: 1011, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_battery_charge_power}
+      - {name: Growatt battery discharge power, device_address: 1, address: 1009, input_type: input, data_type: uint32, scale: 0.1, precision: 0, unit_of_measurement: W, device_class: power, state_class: measurement, scan_interval: 15, unique_id: growatt_battery_discharge_power}
+      # --- Battery ---
+      - {name: Growatt battery SOC, device_address: 1, address: 1014, input_type: input, data_type: uint16, unit_of_measurement: "%", device_class: battery, state_class: measurement, scan_interval: 30, unique_id: growatt_battery_soc}
+      - {name: Growatt battery voltage, device_address: 1, address: 1013, input_type: input, data_type: uint16, scale: 0.1, precision: 1, unit_of_measurement: V, device_class: voltage, state_class: measurement, scan_interval: 60, unique_id: growatt_battery_voltage}
+      - {name: Growatt status, device_address: 1, address: 1000, input_type: input, data_type: uint16, scan_interval: 60, unique_id: growatt_status_code}
+      - {name: Growatt inverter temperature, device_address: 1, address: 93, input_type: input, data_type: uint16, scale: 0.1, precision: 1, unit_of_measurement: "°C", device_class: temperature, state_class: measurement, scan_interval: 120, unique_id: growatt_inverter_temperature}
+      # --- Energy totals (kWh), 32-bit, 0.1 kWh — for the Energy dashboard ---
+      # --- Settings (holding registers, READ-ONLY) — shows what Growatt AI writes ---
+      - {name: Growatt priority mode, device_address: 1, address: 1044, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_priority_mode}
+      - {name: Growatt AC charge enabled, device_address: 1, address: 1092, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_ac_charge_enabled}
+      - {name: Growatt battery first stop SOC, device_address: 1, address: 1091, input_type: holding, data_type: uint16, unit_of_measurement: "%", scan_interval: 60, unique_id: growatt_bat_first_stop_soc}
+      - {name: Growatt battery first charge rate, device_address: 1, address: 1090, input_type: holding, data_type: uint16, unit_of_measurement: "%", scan_interval: 60, unique_id: growatt_bat_first_charge_rate}
+      - {name: Growatt battery first slot1 start raw, device_address: 1, address: 1100, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_bf_slot1_start_raw}
+      - {name: Growatt battery first slot1 end raw, device_address: 1, address: 1101, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_bf_slot1_end_raw}
+      - {name: Growatt battery first slot1 enabled, device_address: 1, address: 1102, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_bf_slot1_enabled}
+      - {name: Growatt grid first slot1 start raw, device_address: 1, address: 1080, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_gf_slot1_start_raw}
+      - {name: Growatt grid first slot1 end raw, device_address: 1, address: 1081, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_gf_slot1_end_raw}
+      - {name: Growatt grid first slot1 enabled, device_address: 1, address: 1082, input_type: holding, data_type: uint16, scan_interval: 60, unique_id: growatt_gf_slot1_enabled}
+      - {name: Growatt grid import total, device_address: 1, address: 1046, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_grid_import_total}
+      - {name: Growatt grid export total, device_address: 1, address: 1050, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_grid_export_total}
+      - {name: Growatt battery charge total, device_address: 1, address: 1058, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_battery_charge_total}
+      - {name: Growatt battery discharge total, device_address: 1, address: 1054, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_battery_discharge_total}
+      - {name: Growatt PV1 total, device_address: 1, address: 61, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_pv1_total}
+      - {name: Growatt PV2 total, device_address: 1, address: 65, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_pv2_total}
+      - {name: Growatt house consumption total, device_address: 1, address: 1062, input_type: input, data_type: uint32, scale: 0.1, precision: 1, unit_of_measurement: kWh, device_class: energy, state_class: total_increasing, scan_interval: 60, unique_id: growatt_house_consumption_total}
+
+template:
+  - sensor:
+      - name: Growatt PV total
+        unique_id: growatt_pv_total
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing
+        availability: "{{ has_value(\"sensor.growatt_pv1_total\") and has_value(\"sensor.growatt_pv2_total\") }}"
+        state: "{{ (states(\"sensor.growatt_pv1_total\") | float + states(\"sensor.growatt_pv2_total\") | float) | round(1) }}"
+      - name: Growatt status text
+        unique_id: growatt_status_text
+        state: >-
+          {{ {0:"Waiting",1:"Self-test",3:"Fault",4:"Firmware update",5:"PV + battery",6:"Battery only",7:"PV only (offline)",8:"Battery (offline)"}
+             .get(states("sensor.growatt_status") | int(-1), "Unknown") }}
+      - name: Growatt battery first window
+        unique_id: growatt_battery_first_window
+        state: >-
+          {% set a = states("sensor.growatt_battery_first_slot1_start_raw") | int(0) %}
+          {% set b = states("sensor.growatt_battery_first_slot1_end_raw") | int(0) %}
+          {{ "%02d:%02d-%02d:%02d" % (a // 256, a % 256, b // 256, b % 256) }}
+          {{- "" if is_state("sensor.growatt_battery_first_slot1_enabled", "1") else " (off)" }}

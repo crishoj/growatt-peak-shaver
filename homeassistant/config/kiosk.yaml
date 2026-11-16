@@ -1,0 +1,203 @@
+# Touchscreen dashboard (800x480, Danish). Built-in cards + our own battery-plan-card — no HACS.
+# First screen, top to bottom: status now -> plan graph (from now on) -> mode buttons + plan text.
+title: Strøm
+views:
+  - title: Nu
+    path: nu
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: markdown
+            content: >-
+              {%- set soc = states('sensor.growatt_battery_soc') | int(0) -%}
+              {%- set chg = states('sensor.growatt_battery_charge_power') | float(0) -%}
+              {%- set dis = states('sensor.growatt_battery_discharge_power') | float(0) -%}
+              {%- set imp = states('sensor.growatt_grid_import_power') | float(0) -%}
+              {%- set exp = states('sensor.growatt_grid_export_power') | float(0) -%}
+              🔋 **{{ soc }} %**
+              {%- if chg > 30 %} · batteriet lader {{ ('%.1f' | format(chg / 1000)) | replace('.', ',') }} kW
+              {%- elif dis > 30 %} · batteriet aflader {{ ('%.1f' | format(dis / 1000)) | replace('.', ',') }} kW
+              {%- else %} · batteriet hviler{%- endif %}
+              &nbsp;&nbsp;│&nbsp;&nbsp;🏠 huset bruger {{ ('%.1f' | format(states('sensor.growatt_house_consumption') | float(0) / 1000)) | replace('.', ',') }} kW
+              &nbsp;&nbsp;│&nbsp;&nbsp;🔌
+              {%- if imp > 30 %} trækker {{ ('%.1f' | format(imp / 1000)) | replace('.', ',') }} kW fra elnettet
+              {%- elif exp > 30 %} sender {{ ('%.1f' | format(exp / 1000)) | replace('.', ',') }} kW til elnettet
+              {%- else %} intet fra elnettet{%- endif %}
+              &nbsp;&nbsp;│&nbsp;&nbsp;☀️ {{ states('sensor.growatt_pv_power') | int(0) }} W
+              &nbsp;&nbsp;│&nbsp;&nbsp;💰 elpris {{ ('%.2f' | format(states('sensor.electricity_price') | float(0))) | replace('.', ',') }} kr
+          - type: custom:battery-plan-card
+            hours: 24
+            compact: true
+            summary: false
+          - type: horizontal-stack
+            cards:
+              - type: grid
+                columns: 4
+                square: false
+                cards:
+                  - type: button
+                    entity: binary_sensor.battery_mode_normal
+                    name: Brug batteriet
+                    icon: mdi:home-battery-outline
+                    show_state: false
+                    icon_height: 30px
+                    state_color: true
+                    tap_action:
+                      action: perform-action
+                      perform_action: input_select.select_option
+                      target: {entity_id: input_select.battery_mode}
+                      data: {option: Brug batteriet}
+                  - type: button
+                    entity: binary_sensor.battery_mode_hold
+                    name: Gem strømmen
+                    icon: mdi:battery-lock
+                    show_state: false
+                    icon_height: 30px
+                    state_color: true
+                    tap_action:
+                      action: perform-action
+                      perform_action: input_select.select_option
+                      target: {entity_id: input_select.battery_mode}
+                      data: {option: Gem strømmen}
+                  - type: button
+                    entity: binary_sensor.battery_mode_charge
+                    name: Lad op nu
+                    icon: mdi:battery-charging-high
+                    show_state: false
+                    icon_height: 30px
+                    state_color: true
+                    tap_action:
+                      action: perform-action
+                      perform_action: input_select.select_option
+                      target: {entity_id: input_select.battery_mode}
+                      data: {option: Lad op nu}
+                  - type: button
+                    entity: binary_sensor.battery_mode_auto
+                    name: Automatisk
+                    icon: mdi:robot-happy-outline
+                    show_state: false
+                    icon_height: 30px
+                    state_color: true
+                    tap_action:
+                      action: perform-action
+                      perform_action: input_select.select_option
+                      target: {entity_id: input_select.battery_mode}
+                      data: {option: Automatisk}
+              - type: custom:battery-plan-text
+                hours: 24
+
+  - title: Detaljer
+    path: detaljer
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 3
+        cards:
+          - type: markdown
+            grid_options: {columns: full, rows: auto}
+            content: >-
+              {%- set y = state_attr('sensor.battery_peak_shaved_daily', 'last_period') | float(none) -%}
+              {%- set d = states('sensor.battery_peak_shaved_daily') | float(0) -%}
+              {%- set m = states('sensor.battery_peak_shaved_monthly') | float(0) -%}
+              {%- set a = states('sensor.battery_peak_shaved_yearly') | float(0) -%}
+              {%- macro kwh(v) %}{{ ('%.1f' | format(v)) | replace('.', ',') }} kWh{%- endmacro -%}
+              🌍 **Flyttet væk fra spidsbelastning (kl. 17–21):**
+              {{ kwh(d) }} i dag
+              {%- if y is not none and y > 0 %} · {{ kwh(y) }} i går{%- endif %}
+              · {{ kwh(m) }} denne måned · {{ kwh(a) }} i år
+      - type: grid
+        cards:
+          - type: gauge
+            entity: sensor.growatt_battery_soc
+            name: Batteri
+            min: 0
+            max: 100
+            needle: false
+            severity: {red: 0, yellow: 20, green: 50}
+          - type: tile
+            entity: sensor.electricity_price
+            name: Elpris nu
+            icon: mdi:cash
+          - type: tile
+            entity: sensor.electricity_cheapest_3h_today
+            name: Billigste 3 timer i dag
+            icon: mdi:clock-check-outline
+
+      # ---------- Live power ----------
+      - type: grid
+        cards:
+          - type: tile
+            entity: sensor.growatt_pv_power
+            name: Solceller
+            icon: mdi:solar-power-variant
+            color: amber
+          - type: tile
+            entity: sensor.growatt_house_consumption
+            name: Huset bruger
+            icon: mdi:home-lightning-bolt
+            color: blue
+          - type: tile
+            entity: sensor.growatt_grid_import_power
+            name: Fra elnettet
+            icon: mdi:transmission-tower-import
+            color: red
+          - type: tile
+            entity: sensor.growatt_grid_export_power
+            name: Til elnettet
+            icon: mdi:transmission-tower-export
+            color: green
+          - type: tile
+            entity: sensor.growatt_battery_charge_power
+            name: Batteri lader
+            icon: mdi:battery-arrow-up
+            color: green
+          - type: tile
+            entity: sensor.growatt_battery_discharge_power
+            name: Batteri aflader
+            icon: mdi:battery-arrow-down
+            color: orange
+
+      # ---------- Prices for the next 12 hours, with the planned charge hours marked ----------
+      - type: grid
+        column_span: 3
+        cards:
+          - type: markdown
+            title: Elpris de næste timer
+            grid_options: {columns: full, rows: auto}
+            content: |
+              {%- set nowh = now().strftime('%Y-%m-%dT%H') -%}
+              {%- set q = (state_attr('sensor.electricity_price', 'prices') or []) | selectattr('start', '>=', nowh) | list -%}
+              {%- set cs = state_attr('sensor.battery_plan', 'charge_start') or '' -%}
+              {%- set ce = state_attr('sensor.battery_plan', 'charge_end') or '' -%}
+              {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'Automatisk') -%}
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for i in range(0, q | count, 4) -%}
+                {%- set chunk = q[i:i+4] -%}
+                {%- set charging = planned and (chunk | selectattr('start', '>=', cs) | selectattr('start', '<', ce) | list | count) > 0 -%}
+                {%- set avg = (chunk | map(attribute='total') | sum) / (chunk | count) -%}
+                {%- set ns.rows = ns.rows + [[q[i].start[11:13], avg, charging, 17 <= q[i].start[11:13] | int < 21]] -%}
+              {%- endfor -%}
+              {%- set rows = ns.rows[:12] -%}
+              {%- if rows -%}
+              {%- set vals = rows | map(attribute=1) | list -%}
+              {%- set lo = vals | min -%}{%- set hi = vals | max -%}
+              |{% for r in rows %} {{ r[0] }} |{% endfor %}
+              |{% for r in rows %}:-:|{% endfor %}
+              |{% for r in rows %}{% set pos = (r[1] - lo) / ((hi - lo) or 1) %} {{ '🟩' if pos < 0.33 else ('🟥' if pos > 0.66 else '🟨') }} |{% endfor %}
+              |{% for r in rows %} {{ '%.2f' % r[1] }} |{% endfor %}
+              |{% for r in rows %} {{ '⚡' if r[2] else ('🔋' if r[3] and planned else '') }} |{% endfor %}
+              {%- else -%}
+              Ingen priser endnu.
+              {%- endif %}
+
+              Kl. øverst · kr/kWh inkl. afgifter og moms · ⚡ lader fra nettet · 🔋 batteriet bruges
+          - type: history-graph
+            title: Batteri og elpris
+            hours_to_show: 24
+            entities:
+              - entity: sensor.growatt_battery_soc
+                name: Batteri %
+              - entity: sensor.electricity_price
+                name: Elpris

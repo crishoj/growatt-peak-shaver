@@ -1,0 +1,3 @@
+swayidle -w timeout 600 'wlopm --off \*' resume 'wlopm --on \*' &
+# Kiosk: Home Assistant "Strøm" dashboard full-screen; lwrespawn restarts it if it exits.
+/usr/bin/lwrespawn $HOME/bin/kiosk.sh &

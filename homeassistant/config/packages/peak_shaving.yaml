@@ -1,0 +1,40 @@
+# Peak shaving tracker: energy the battery delivers during N1's peak period (17–21),
+# i.e. kWh the house did NOT draw from the grid when it is most strained.
+
+template:
+  - sensor:
+      - name: Battery peak discharge power
+        unique_id: battery_peak_discharge_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: >-
+          {{ states('sensor.growatt_battery_discharge_power') | float(0) if 17 <= now().hour < 21 else 0 }}
+
+sensor:
+  - platform: integration
+    name: Battery peak shaved energy
+    unique_id: battery_peak_shaved_energy
+    source: sensor.battery_peak_discharge_power
+    unit_prefix: k
+    round: 2
+    method: left
+    max_sub_interval:
+      minutes: 5
+
+utility_meter:
+  battery_peak_shaved_daily:
+    name: Flyttet fra spidslast i dag
+    unique_id: battery_peak_shaved_daily
+    source: sensor.battery_peak_shaved_energy
+    cycle: daily
+  battery_peak_shaved_monthly:
+    name: Flyttet fra spidslast denne måned
+    unique_id: battery_peak_shaved_monthly
+    source: sensor.battery_peak_shaved_energy
+    cycle: monthly
+  battery_peak_shaved_yearly:
+    name: Flyttet fra spidslast i år
+    unique_id: battery_peak_shaved_yearly
+    source: sensor.battery_peak_shaved_energy
+    cycle: yearly

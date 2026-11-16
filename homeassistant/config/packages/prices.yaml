@@ -1,0 +1,95 @@
+# Electricity prices for price area DK1 with grid company N1 (adjust area and tariffs for your location).
+# Spot: Energinet open API (DayAheadPrices, 15-min, DKK/MWh), polled every 30 min (API is rate-limited).
+# Total price = (spot + N1 tariff + Energinet tariffs + elafgift + supplier markup) * 1.25 VAT.
+#
+# ⚠ Tariffs are hardcoded below. Update when they change:
+#   - 1 January (new yearly prices from N1/Energinet, elafgift)
+#   - N1 season switch: summer Apr–Sep, winter Oct–Mar (handled automatically by month)
+#   Sources: N1 tariff page, Energinet tarifkatalog. Keep in sync with the Growatt portal "Rate Setting".
+
+rest:
+  - resource: >-
+      https://api.energidataservice.dk/dataset/DayAheadPrices?filter=%7B%22PriceArea%22:%5B%22DK1%22%5D%7D&start=StartOfDay&end=StartOfDay%2BP2D&sort=TimeDK%20asc&limit=0&columns=TimeDK,DayAheadPriceDKK
+    scan_interval: 1800
+    timeout: 30
+    sensor:
+      - name: Spot price raw
+        unique_id: spot_price_raw_dk1
+        value_template: "{{ value_json.records | count }}"
+        json_attributes:
+          - records
+
+template:
+  - sensor:
+      - name: Electricity price
+        unique_id: electricity_price_total
+        unit_of_measurement: DKK/kWh
+        availability: "{{ state_attr('sensor.spot_price_raw', 'records') is not none }}"
+        # Per-quarter list for today+tomorrow: [{start, spot, total}], used by the dashboard.
+        attributes:
+          prices: >-
+            {% set energinet = 0.115 %}
+            {% set elafgift = 0.008 %}
+            {% set markup = 0.0 %}
+            {% set vat = 1.25 %}
+            {% set ns = namespace(out=[]) %}
+            {% for r in state_attr('sensor.spot_price_raw', 'records') or [] %}
+              {% set t = strptime(r.TimeDK, '%Y-%m-%dT%H:%M:%S') %}
+              {% set h = t.hour %}
+              {% set winter = t.month in [10, 11, 12, 1, 2, 3] %}
+              {% if h < 6 %}{% set n1 = 0.088 %}
+              {% elif 17 <= h < 21 %}{% set n1 = 0.792 if winter else 0.344 %}
+              {% else %}{% set n1 = 0.264 if winter else 0.128 %}{% endif %}
+              {% set spot = r.DayAheadPriceDKK / 1000 %}
+              {% set total = ((spot + n1 + energinet + elafgift + markup) * vat) | round(3) %}
+              {% set ns.out = ns.out + [{'start': r.TimeDK, 'spot': spot | round(3), 'total': total}] %}
+            {% endfor %}
+            {{ ns.out }}
+        state: >-
+          {% set now_key = now().strftime('%Y-%m-%dT%H:') ~ '%02d' % (now().minute // 15 * 15) ~ ':00' %}
+          {% set p = (this.attributes.get('prices') or []) | selectattr('start', 'eq', now_key) | list %}
+          {{ p[0].total if p else none }}
+
+      - name: Electricity price level
+        unique_id: electricity_price_level
+        state: >-
+          {% set prices = state_attr('sensor.electricity_price', 'prices') or [] %}
+          {% set today = now().strftime('%Y-%m-%d') %}
+          {% set vals = prices | selectattr('start', 'search', '^' ~ today) | map(attribute='total') | list %}
+          {% set cur = states('sensor.electricity_price') | float(none) %}
+          {% if cur is none or not vals %}unknown
+          {% else %}
+            {% set lo = vals | min %}{% set hi = vals | max %}
+            {% set pos = (cur - lo) / ((hi - lo) or 1) %}
+            {{ 'cheap' if pos < 0.33 else ('expensive' if pos > 0.66 else 'normal') }}
+          {% endif %}
+        icon: >-
+          {{ {'cheap': 'mdi:cash-check', 'expensive': 'mdi:cash-remove'}.get(this.state, 'mdi:cash') }}
+
+      - name: Electricity cheapest 3h today
+        unique_id: electricity_cheapest_3h_today
+        # Start of the cheapest consecutive 3-hour window (12 quarters) remaining today.
+        state: >-
+          {% set prices = state_attr('sensor.electricity_price', 'prices') or [] %}
+          {% set today = now().strftime('%Y-%m-%d') %}
+          {% set nowk = now().strftime('%Y-%m-%dT%H:%M') %}
+          {% set p = prices | selectattr('start', 'search', '^' ~ today) | selectattr('start', '>=', nowk[:14] ~ '00') | list %}
+          {% set ns = namespace(best=none, start=none) %}
+          {% for i in range(0, (p | count) - 11) %}
+            {% set avg = (p[i:i+12] | map(attribute='total') | sum) / 12 %}
+            {% if ns.best is none or avg < ns.best %}{% set ns.best = avg %}{% set ns.start = p[i].start %}{% endif %}
+          {% endfor %}
+          {{ ns.start[11:16] ~ ' (' ~ '%.2f' % ns.best ~ ' kr)' if ns.start else 'n/a' }}
+
+  - sensor:
+      - name: Electricity price level da
+        unique_id: electricity_price_level_da
+        state: >-
+          {{ {'cheap': 'Billig', 'normal': 'Normal', 'expensive': 'Dyr'}.get(states('sensor.electricity_price_level'), 'Ukendt') }}
+        icon: >-
+          {{ {'Billig': 'mdi:cash-check', 'Dyr': 'mdi:cash-remove'}.get(this.state, 'mdi:cash') }}
+
+recorder:
+  exclude:
+    entities:
+      - sensor.spot_price_raw

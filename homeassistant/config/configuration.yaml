@@ -1,0 +1,41 @@
+
+# Loads default set of integrations. Do not remove.
+default_config:
+
+# Load frontend themes from the themes folder
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+
+homeassistant:
+  packages: !include_dir_named packages
+  # Touchscreen on the Pi itself logs in automatically as the non-admin "Skærm" user.
+  # Only requests from localhost qualify; Tailscale/LAN clients still need a password.
+  # trusted_networks first so the touchscreen browser skips the login page.
+  # Other clients are not trusted and fall back to the password login below.
+  auth_providers:
+    - type: trusted_networks
+      trusted_networks:
+        - 127.0.0.1/32
+        - ::1/128
+      trusted_users:
+        127.0.0.1/32: !secret kiosk_user_id
+        ::1/128: !secret kiosk_user_id
+      allow_bypass_login: true
+    - type: homeassistant
+
+lovelace:
+  resource_mode: yaml
+  resources:
+    - url: /local/battery-plan-card.js?v=dev
+      type: module
+  dashboards:
+    dashboard-strom:
+      mode: yaml
+      filename: kiosk.yaml
+      title: Strøm
+      icon: mdi:lightning-bolt
+      show_in_sidebar: true

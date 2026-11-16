@@ -1,0 +1,279 @@
+# Battery control for Growatt SPH 10000TL3 BH-UP (3x ARK HV 2.5H, ~6.5 kWh usable, ~4 kW max charge).
+#
+# Inverter states (verified 2026-11-15 by write test):
+#   normal : Battery First window 1 disabled (1102=0), AC charge off (1092=0) -> Load First, battery covers the house
+#   hold   : window 1 enabled (1102=1), AC charge off                          -> battery is not discharged; PV still charges it
+#   charge : window 1 enabled, AC charge on (1092=1)                           -> grid charges the battery at ~4 kW
+# Window 1 stays at the installer's 01:00-17:00 — we only toggle the flags, never the times:
+# time writes (1100/1101) are applied unreliably by this inverter, the flags apply instantly.
+# Hold/charge therefore only act between 01:00 and 17:00; the planner only picks charge hours in that range.
+# Failsafe: if the Pi is down the inverter keeps the original behaviour (hold 01-17, battery used from 17).
+#
+# Mode selector (Danish, for the touchscreen):
+#   Automatisk     -> plan: charge in the cheapest block before the 17-21 peak if it pays, hold until the peak, use it at the peak
+#   Brug batteriet -> normal
+#   Gem strømmen   -> hold
+#   Lad op nu      -> charge (returns to Automatisk when full)
+# Manual modes fall back to Automatisk after 6 hours so a forgotten button press can't cost money for days.
+#
+# ⚠ Growatt cloud "AI Schedule" must stay OFF — it overrides these registers.
+
+input_select:
+  battery_mode:
+    name: Batteri-tilstand
+    icon: mdi:home-battery
+    options:
+      - Automatisk
+      - Brug batteriet
+      - Gem strømmen
+      - Lad op nu
+
+counter:
+  battery_inverter_writes_today:
+    name: Inverter-skrivninger i dag
+    icon: mdi:counter
+    step: 1
+
+input_text:
+  # Shown on the touchscreen if automatic control pauses itself (e.g. a first name).
+  battery_support_contact:
+    name: Kontaktperson
+    initial: !secret support_contact
+
+input_datetime:
+  battery_manual_until:
+    name: Manuel tilstand udløber
+    has_date: true
+    has_time: true
+
+template:
+  # ---------- The plan: recomputed every 15 min and when prices update ----------
+  - trigger:
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: sensor.electricity_price
+        attribute: prices
+    action:
+      - variables:
+          plan: >-
+            {% set cap = 6.5 %}{% set pw = 4.0 %}{% set eff = 0.85 %}{% set margin = 0.15 %}
+            {% set n = ((0.9 * cap / pw * 4) | round(0, 'ceil') | int) + 1 %}
+            {% set q = state_attr('sensor.electricity_price', 'prices') or [] %}
+            {% set nowk = now().strftime('%Y-%m-%dT%H:') ~ '%02d' | format(now().minute // 15 * 15) ~ ':00' %}
+            {% set peak_day = now().strftime('%Y-%m-%d') if now().hour < 17 else (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+            {% set ps = peak_day ~ 'T17:00:00' %}{% set pe = peak_day ~ 'T21:00:00' %}
+            {% set peak = q | selectattr('start', '>=', ps) | selectattr('start', '<', pe) | map(attribute='total') | list %}
+            {% set cand = q | selectattr('start', '>=', nowk) | selectattr('start', '<', ps) | list %}
+            {% set ns = namespace(best=none, i=none) %}
+            {% for i in range(0, (cand | count) - n + 1) %}
+              {% set block = cand[i:i + n] %}
+              {% if block | selectattr('start', 'search', 'T00:') | list | count == 0 %}
+                {% set avg = (block | map(attribute='total') | sum) / n %}
+                {% if ns.best is none or avg < ns.best %}{% set ns.best = avg %}{% set ns.i = i %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% if peak | count == 16 and ns.i is not none %}
+              {% set pavg = (peak | sum) / 16 %}
+              {% set last = cand[ns.i + n - 1].start %}
+              {% set ce = (strptime(last, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
+              {% set gain = eff * pavg - ns.best %}
+              {{ {'ok': true, 'profitable': gain > margin, 'charge_start': cand[ns.i].start, 'charge_end': ce,
+                  'peak_start': ps, 'charge_price': ns.best | round(2), 'peak_price': pavg | round(2),
+                  'saving': (gain * 0.9 * cap) | round(0) | int} }}
+            {% else %}
+              {{ {'ok': false} }}
+            {% endif %}
+    sensor:
+      - name: Battery plan
+        unique_id: battery_plan
+        icon: mdi:calendar-clock
+        state: >-
+          {% if not plan.ok %}Venter på priser
+          {% elif not plan.profitable %}Ingen opladning – prisforskellen er for lille
+          {% else %}
+            Lader kl. {{ plan.charge_start[11:16] }}–{{ plan.charge_end[11:16] }} og bruger strømmen kl. 17–21
+          {% endif %}
+        attributes:
+          ok: "{{ plan.ok }}"
+          profitable: "{{ plan.get('profitable', false) }}"
+          charge_start: "{{ plan.get('charge_start') }}"
+          charge_end: "{{ plan.get('charge_end') }}"
+          peak_start: "{{ plan.get('peak_start') }}"
+          charge_price: "{{ plan.get('charge_price') }}"
+          peak_price: "{{ plan.get('peak_price') }}"
+          saving: "{{ plan.get('saving') }}"
+
+  # ---------- What the inverter should be doing right now ----------
+  - sensor:
+      - name: Battery desired state
+        unique_id: battery_desired_state
+        state: >-
+          {% set mode = states('input_select.battery_mode') %}
+          {% if mode == 'Brug batteriet' %}normal
+          {% elif mode == 'Gem strømmen' %}hold
+          {% elif mode == 'Lad op nu' %}charge
+          {% else %}
+            {% set p = states.sensor.battery_plan.attributes if states.sensor.battery_plan is not none else {} %}
+            {% set nowk = now().strftime('%Y-%m-%dT%H:%M:%S') %}
+            {% if not p.get('profitable', false) or 17 <= now().hour < 21 %}normal
+            {% elif p.charge_start <= nowk < p.charge_end %}charge
+            {% else %}hold
+            {% endif %}
+          {% endif %}
+
+      - name: Battery actual state
+        unique_id: battery_actual_state
+        state: >-
+          {% set en = states('sensor.growatt_battery_first_slot1_enabled') %}
+          {% set ac = states('sensor.growatt_ac_charge_enabled') %}
+          {% if en in ['unknown', 'unavailable'] or ac in ['unknown', 'unavailable'] %}unknown
+          {% elif en == '1' and ac == '1' %}charge
+          {% elif en == '1' %}hold
+          {% elif ac == '1' %}other
+          {% else %}normal{% endif %}
+
+      - name: Battery status text
+        unique_id: battery_status_text
+        icon: mdi:information-outline
+        state: >-
+          {% set s = states('sensor.battery_actual_state') %}
+          {{ {'charge': 'Lader fra elnettet', 'hold': 'Gemmer strømmen til senere',
+              'normal': 'Batteriet bruges i huset'}.get(s, 'Ukendt') }}
+
+  # Highlight helpers for the four mode buttons (button card colours its icon when "on").
+  - binary_sensor:
+      - name: Battery mode auto
+        unique_id: battery_mode_auto
+        state: "{{ is_state('input_select.battery_mode', 'Automatisk') }}"
+      - name: Battery mode normal
+        unique_id: battery_mode_normal
+        state: "{{ is_state('input_select.battery_mode', 'Brug batteriet') }}"
+      - name: Battery mode hold
+        unique_id: battery_mode_hold
+        state: "{{ is_state('input_select.battery_mode', 'Gem strømmen') }}"
+      - name: Battery mode charge
+        unique_id: battery_mode_charge
+        state: "{{ is_state('input_select.battery_mode', 'Lad op nu') }}"
+
+script:
+  growatt_apply_state:
+    alias: Growatt – sæt batteri-tilstand
+    mode: queued
+    max: 3
+    fields:
+      target:
+        description: normal | hold | charge
+    sequence:
+      # Only the two flags are written; window 1 times (01:00-17:00) are left alone.
+      - variables:
+          want_en: "{{ 0 if target == 'normal' else 1 }}"
+          want_ac: "{{ 1 if target == 'charge' else 0 }}"
+      # Order matters: turn AC charge off before disabling the window; enable the window before AC charge.
+      - if: "{{ want_ac == 0 and states('sensor.growatt_ac_charge_enabled') != '0' }}"
+        then:
+          - action: counter.increment
+            target: {entity_id: counter.battery_inverter_writes_today}
+          - action: modbus.write_register
+            data: {hub: growatt, address: 1092, value: 0}
+          - delay: 2
+      - if: "{{ states('sensor.growatt_battery_first_slot1_enabled') != want_en | string }}"
+        then:
+          - action: counter.increment
+            target: {entity_id: counter.battery_inverter_writes_today}
+          - action: modbus.write_register
+            data: {hub: growatt, address: 1102, value: "{{ want_en }}"}
+          - delay: 2
+      - if: "{{ want_ac == 1 and states('sensor.growatt_ac_charge_enabled') != '1' }}"
+        then:
+          - action: counter.increment
+            target: {entity_id: counter.battery_inverter_writes_today}
+          - action: modbus.write_register
+            data: {hub: growatt, address: 1092, value: 1}
+          - delay: 2
+      # Refresh readbacks so the next sync doesn't write again before the 60 s poll.
+      - action: homeassistant.update_entity
+        target:
+          entity_id:
+            - sensor.growatt_battery_first_slot1_enabled
+            - sensor.growatt_ac_charge_enabled
+      - action: logbook.log
+        data:
+          name: Batteri
+          message: "Tilstand sat til {{ target }}"
+
+automation:
+  - id: battery_sync_inverter
+    alias: Batteri – synkronisér inverter
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.battery_desired_state
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - "{{ states('counter.battery_inverter_writes_today') | int(0) < 12 }}"
+      - "{{ states('sensor.battery_desired_state') in ['normal', 'hold', 'charge'] }}"
+      - "{{ states('sensor.battery_actual_state') in ['normal', 'hold', 'charge', 'other'] }}"
+      - "{{ states('sensor.battery_desired_state') != states('sensor.battery_actual_state') }}"
+    actions:
+      - delay: 3
+      - action: script.growatt_apply_state
+        data:
+          target: "{{ states('sensor.battery_desired_state') }}"
+
+  - id: battery_manual_timeout_start
+    alias: Batteri – start udløb af manuel tilstand
+    triggers:
+      - trigger: state
+        entity_id: input_select.battery_mode
+        not_to: Automatisk
+    actions:
+      - action: input_datetime.set_datetime
+        target: {entity_id: input_datetime.battery_manual_until}
+        data:
+          datetime: "{{ (now() + timedelta(hours=6)).strftime('%Y-%m-%d %H:%M:%S') }}"
+
+  - id: battery_manual_timeout
+    alias: Batteri – tilbage til Automatisk
+    triggers:
+      - trigger: time
+        at: input_datetime.battery_manual_until
+      - trigger: numeric_state
+        entity_id: sensor.growatt_battery_soc
+        above: 99
+    conditions:
+      - "{{ not is_state('input_select.battery_mode', 'Automatisk') }}"
+      - "{{ trigger.platform == 'time' or is_state('input_select.battery_mode', 'Lad op nu') }}"
+    actions:
+      - action: input_select.select_option
+        target: {entity_id: input_select.battery_mode}
+        data: {option: Automatisk}
+
+  - id: battery_write_budget_reset
+    alias: Batteri – nulstil skrivetæller
+    triggers:
+      - trigger: time
+        at: "00:00:05"
+    actions:
+      - action: counter.reset
+        target: {entity_id: counter.battery_inverter_writes_today}
+
+  - id: battery_write_budget_exceeded
+    alias: Batteri – for mange skrivninger
+    triggers:
+      - trigger: numeric_state
+        entity_id: counter.battery_inverter_writes_today
+        above: 11
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: battery_write_budget
+          title: Batteri-styring sat på pause
+          message: >-
+            {{ states('counter.battery_inverter_writes_today') }} skrivninger til inverteren i dag.
+            Noget (fx Growatt-skyen) ændrer indstillingerne tilbage. Styringen genoptages efter midnat.

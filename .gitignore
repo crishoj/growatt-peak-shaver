@@ -1,0 +1,3 @@
+secrets.yaml
+*.bak*
+.DS_Store
