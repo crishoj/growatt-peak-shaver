@@ -9,13 +9,14 @@ views:
       - type: custom:battery-panel-card
         language: da
 
-  - title: Detaljer
-    path: detaljer
+  # Further tabs: each fits the 800x480 screen without scrolling (touch scrolling is off in the kiosk).
+  - title: Historik
+    path: historik
     type: sections
-    max_columns: 3
+    max_columns: 2
     sections:
       - type: grid
-        column_span: 3
+        column_span: 2
         cards:
           - type: markdown
             grid_options: {columns: full, rows: auto}
@@ -31,99 +32,54 @@ views:
               · {{ kwh(m) }} denne måned · {{ kwh(a) }} i år
       - type: grid
         cards:
-          - type: gauge
-            entity: sensor.growatt_battery_soc
-            name: Batteri
-            min: 0
-            max: 100
-            needle: false
-            severity: {red: 0, yellow: 20, green: 50}
-          - type: tile
-            entity: sensor.electricity_price
-            name: Elpris nu
-            icon: mdi:cash
-          - type: tile
-            entity: sensor.electricity_cheapest_3h_today
-            name: Billigste 3 timer i dag
-            icon: mdi:clock-check-outline
-
-      # ---------- Live power ----------
-      - type: grid
-        cards:
-          - type: tile
-            entity: sensor.growatt_pv_power
-            name: Solceller
-            icon: mdi:solar-power-variant
-            color: amber
-          - type: tile
-            entity: sensor.growatt_house_consumption
-            name: Huset bruger
-            icon: mdi:home-lightning-bolt
-            color: blue
-          - type: tile
-            entity: sensor.growatt_grid_import_power
-            name: Fra elnettet
-            icon: mdi:transmission-tower-import
-            color: red
-          - type: tile
-            entity: sensor.growatt_grid_export_power
-            name: Til elnettet
-            icon: mdi:transmission-tower-export
-            color: green
-          - type: tile
-            entity: sensor.growatt_battery_charge_power
-            name: Batteri lader
-            icon: mdi:battery-arrow-up
-            color: green
-          - type: tile
-            entity: sensor.growatt_battery_discharge_power
-            name: Batteri aflader
-            icon: mdi:battery-arrow-down
-            color: orange
-
-      # ---------- Prices for the next 12 hours, with the planned charge hours marked ----------
-      - type: grid
-        column_span: 3
-        cards:
-          - type: markdown
-            title: Elpris de næste timer
-            grid_options: {columns: full, rows: auto}
-            content: |
-              {%- set nowh = now().strftime('%Y-%m-%dT%H') -%}
-              {%- set q = (state_attr('sensor.electricity_price', 'prices') or []) | selectattr('start', '>=', nowh) | list -%}
-              {%- set cs = state_attr('sensor.battery_plan', 'charge_start') or '' -%}
-              {%- set ce = state_attr('sensor.battery_plan', 'charge_end') or '' -%}
-              {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'auto') -%}
-              {%- set ns = namespace(rows=[]) -%}
-              {%- for i in range(0, q | count, 4) -%}
-                {%- set chunk = q[i:i+4] -%}
-                {%- set charging = planned and (chunk | selectattr('start', '>=', cs) | selectattr('start', '<', ce) | list | count) > 0 -%}
-                {%- set avg = (chunk | map(attribute='total') | sum) / (chunk | count) -%}
-                {%- set ns.rows = ns.rows + [[q[i].start[11:13], avg, charging, 17 <= q[i].start[11:13] | int < 21]] -%}
-              {%- endfor -%}
-              {%- set rows = ns.rows[:12] -%}
-              {%- if rows -%}
-              {%- set vals = rows | map(attribute=1) | list -%}
-              {%- set lo = vals | min -%}{%- set hi = vals | max -%}
-              |{% for r in rows %} {{ r[0] }} |{% endfor %}
-              |{% for r in rows %}:-:|{% endfor %}
-              |{% for r in rows %}{% set pos = (r[1] - lo) / ((hi - lo) or 1) %} {{ '🟩' if pos < 0.33 else ('🟥' if pos > 0.66 else '🟨') }} |{% endfor %}
-              |{% for r in rows %} {{ '%.2f' % r[1] }} |{% endfor %}
-              |{% for r in rows %} {{ '⚡' if r[2] else ('🔋' if r[3] and planned else '') }} |{% endfor %}
-              {%- else -%}
-              Ingen priser endnu.
-              {%- endif %}
-
-              Kl. øverst · kr/kWh inkl. afgifter og moms · ⚡ lader fra nettet · 🔋 batteriet bruges
           - type: history-graph
             title: Batteri
             hours_to_show: 24
+            grid_options: {columns: full}
             entities:
               - entity: sensor.growatt_battery_soc
                 name: Batteri %
+      - type: grid
+        cards:
           - type: history-graph
             title: Elpris
             hours_to_show: 24
+            grid_options: {columns: full}
             entities:
               - entity: sensor.electricity_price
                 name: Elpris
+
+  - title: Priser
+    path: priser
+    type: panel
+    cards:
+      - type: markdown
+        title: Elpris de næste timer
+        grid_options: {columns: full, rows: auto}
+        content: |
+          {%- set nowh = now().strftime('%Y-%m-%dT%H') -%}
+          {%- set q = (state_attr('sensor.electricity_price', 'prices') or []) | selectattr('start', '>=', nowh) | list -%}
+          {%- set cs = state_attr('sensor.battery_plan', 'charge_start') or '' -%}
+          {%- set ce = state_attr('sensor.battery_plan', 'charge_end') or '' -%}
+          {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'auto') -%}
+          {%- set ns = namespace(rows=[]) -%}
+          {%- for i in range(0, q | count, 4) -%}
+            {%- set chunk = q[i:i+4] -%}
+            {%- set charging = planned and (chunk | selectattr('start', '>=', cs) | selectattr('start', '<', ce) | list | count) > 0 -%}
+            {%- set avg = (chunk | map(attribute='total') | sum) / (chunk | count) -%}
+            {%- set ns.rows = ns.rows + [[q[i].start[11:13], avg, charging, 17 <= q[i].start[11:13] | int < 21]] -%}
+          {%- endfor -%}
+          {%- set rows = ns.rows[:12] -%}
+          {%- if rows -%}
+          {%- set vals = rows | map(attribute=1) | list -%}
+          {%- set lo = vals | min -%}{%- set hi = vals | max -%}
+          |{% for r in rows %} {{ r[0] }} |{% endfor %}
+          |{% for r in rows %}:-:|{% endfor %}
+          |{% for r in rows %}{% set pos = (r[1] - lo) / ((hi - lo) or 1) %} {{ '🟩' if pos < 0.33 else ('🟥' if pos > 0.66 else '🟨') }} |{% endfor %}
+          |{% for r in rows %} {{ ('%.2f' % r[1]) | replace('.', ',') }} |{% endfor %}
+          |{% for r in rows %} {{ '⚡' if r[2] else ('🔋' if r[3] and planned else '') }} |{% endfor %}
+          {%- else -%}
+          Ingen priser endnu.
+          {%- endif %}
+
+          Kl. øverst · kr/kWh inkl. afgifter og moms · ⚡ lader fra elnettet · 🔋 batteriet bruges
