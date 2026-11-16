@@ -24,9 +24,15 @@ rest:
 template:
   # Cache of the last good price list: only updated when the API returned real records.
   # Trigger-based template sensors restore their state and attributes after a restart.
+  # Not just on change: the REST sensor usually fetches during startup, before this trigger is listening,
+  # and a refresh with identical data fires no state change — so also copy at start and every 5 minutes.
   - trigger:
       - trigger: state
         entity_id: sensor.spot_price_raw
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/5"
     condition:
       - "{{ (state_attr('sensor.spot_price_raw', 'records') or []) | count >= 48 }}"
     sensor:
