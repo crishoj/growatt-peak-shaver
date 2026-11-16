@@ -81,13 +81,6 @@ template:
           {% endfor %}
           {{ ns.start[11:16] ~ ' (' ~ '%.2f' % ns.best ~ ' kr)' if ns.start else 'n/a' }}
 
-  - sensor:
-      - name: Electricity price level da
-        unique_id: electricity_price_level_da
-        state: >-
-          {{ {'cheap': 'Billig', 'normal': 'Normal', 'expensive': 'Dyr'}.get(states('sensor.electricity_price_level'), 'Ukendt') }}
-        icon: >-
-          {{ {'Billig': 'mdi:cash-check', 'Dyr': 'mdi:cash-remove'}.get(this.state, 'mdi:cash') }}
 
 recorder:
   exclude:

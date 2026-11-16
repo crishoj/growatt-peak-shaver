@@ -24,17 +24,17 @@ sensor:
 
 utility_meter:
   battery_peak_shaved_daily:
-    name: Flyttet fra spidslast i dag
+    name: Peak shaved today
     unique_id: battery_peak_shaved_daily
     source: sensor.battery_peak_shaved_energy
     cycle: daily
   battery_peak_shaved_monthly:
-    name: Flyttet fra spidslast denne måned
+    name: Peak shaved this month
     unique_id: battery_peak_shaved_monthly
     source: sensor.battery_peak_shaved_energy
     cycle: monthly
   battery_peak_shaved_yearly:
-    name: Flyttet fra spidslast i år
+    name: Peak shaved this year
     unique_id: battery_peak_shaved_yearly
     source: sensor.battery_peak_shaved_energy
     cycle: yearly

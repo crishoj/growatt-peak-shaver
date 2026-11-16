@@ -9,40 +9,41 @@
 # Hold/charge therefore only act between 01:00 and 17:00; the planner only picks charge hours in that range.
 # Failsafe: if the Pi is down the inverter keeps the original behaviour (hold 01-17, battery used from 17).
 #
-# Mode selector (Danish, for the touchscreen):
-#   Automatisk     -> plan: charge in the cheapest block before the 17-21 peak if it pays, hold until the peak, use it at the peak
-#   Brug batteriet -> normal
-#   Gem strømmen   -> hold
-#   Lad op nu      -> charge (returns to Automatisk when full)
-# Manual modes fall back to Automatisk after 6 hours so a forgotten button press can't cost money for days.
+# Mode (input_select.battery_mode; language-neutral codes, the dashboard cards translate them):
+#   auto   -> plan: charge in the cheapest block before the 17-21 peak if it pays, hold until the peak, use it at the peak
+#   normal -> use the battery now
+#   hold   -> keep the charge for later
+#   charge -> charge from the grid now (returns to auto when full)
+# Manual modes fall back to auto after 6 hours so a forgotten button press can't cost money for days.
+# All user-facing text lives in www/battery-plan-card.js — this file only deals in codes and numbers.
 #
 # ⚠ Growatt cloud "AI Schedule" must stay OFF — it overrides these registers.
 
 input_select:
   battery_mode:
-    name: Batteri-tilstand
+    name: Battery mode
     icon: mdi:home-battery
-    options:
-      - Automatisk
-      - Brug batteriet
-      - Gem strømmen
-      - Lad op nu
+    options:  # 'auto' first: HA falls back to the first option if the stored state is not an option
+      - auto
+      - normal
+      - hold
+      - charge
 
 counter:
   battery_inverter_writes_today:
-    name: Inverter-skrivninger i dag
+    name: Inverter writes today
     icon: mdi:counter
     step: 1
 
 input_text:
   # Shown on the touchscreen if automatic control pauses itself (e.g. a first name).
   battery_support_contact:
-    name: Kontaktperson
+    name: Support contact
     initial: !secret support_contact
 
 input_datetime:
   battery_manual_until:
-    name: Manuel tilstand udløber
+    name: Manual mode expires
     has_date: true
     has_time: true
 
@@ -90,12 +91,11 @@ template:
       - name: Battery plan
         unique_id: battery_plan
         icon: mdi:calendar-clock
+        # waiting (no prices yet) | not_profitable | planned — details in the attributes
         state: >-
-          {% if not plan.ok %}Venter på priser
-          {% elif not plan.profitable %}Ingen opladning – prisforskellen er for lille
-          {% else %}
-            Lader kl. {{ plan.charge_start[11:16] }}–{{ plan.charge_end[11:16] }} og bruger strømmen kl. 17–21
-          {% endif %}
+          {% if not plan.ok %}waiting
+          {% elif not plan.profitable %}not_profitable
+          {% else %}planned{% endif %}
         attributes:
           ok: "{{ plan.ok }}"
           profitable: "{{ plan.get('profitable', false) }}"
@@ -112,9 +112,7 @@ template:
         unique_id: battery_desired_state
         state: >-
           {% set mode = states('input_select.battery_mode') %}
-          {% if mode == 'Brug batteriet' %}normal
-          {% elif mode == 'Gem strømmen' %}hold
-          {% elif mode == 'Lad op nu' %}charge
+          {% if mode in ['normal', 'hold', 'charge'] %}{{ mode }}
           {% else %}
             {% set p = states.sensor.battery_plan.attributes if states.sensor.battery_plan is not none else {} %}
             {% set nowk = now().strftime('%Y-%m-%dT%H:%M:%S') %}
@@ -135,32 +133,9 @@ template:
           {% elif ac == '1' %}other
           {% else %}normal{% endif %}
 
-      - name: Battery status text
-        unique_id: battery_status_text
-        icon: mdi:information-outline
-        state: >-
-          {% set s = states('sensor.battery_actual_state') %}
-          {{ {'charge': 'Lader fra elnettet', 'hold': 'Gemmer strømmen til senere',
-              'normal': 'Batteriet bruges i huset'}.get(s, 'Ukendt') }}
-
-  # Highlight helpers for the four mode buttons (button card colours its icon when "on").
-  - binary_sensor:
-      - name: Battery mode auto
-        unique_id: battery_mode_auto
-        state: "{{ is_state('input_select.battery_mode', 'Automatisk') }}"
-      - name: Battery mode normal
-        unique_id: battery_mode_normal
-        state: "{{ is_state('input_select.battery_mode', 'Brug batteriet') }}"
-      - name: Battery mode hold
-        unique_id: battery_mode_hold
-        state: "{{ is_state('input_select.battery_mode', 'Gem strømmen') }}"
-      - name: Battery mode charge
-        unique_id: battery_mode_charge
-        state: "{{ is_state('input_select.battery_mode', 'Lad op nu') }}"
-
 script:
   growatt_apply_state:
-    alias: Growatt – sæt batteri-tilstand
+    alias: Growatt – apply battery state
     mode: queued
     max: 3
     fields:
@@ -201,12 +176,12 @@ script:
             - sensor.growatt_ac_charge_enabled
       - action: logbook.log
         data:
-          name: Batteri
-          message: "Tilstand sat til {{ target }}"
+          name: Battery
+          message: "Inverter set to {{ target }}"
 
 automation:
   - id: battery_sync_inverter
-    alias: Batteri – synkronisér inverter
+    alias: Battery – sync inverter
     mode: single
     triggers:
       - trigger: state
@@ -227,11 +202,11 @@ automation:
           target: "{{ states('sensor.battery_desired_state') }}"
 
   - id: battery_manual_timeout_start
-    alias: Batteri – start udløb af manuel tilstand
+    alias: Battery – start manual mode timeout
     triggers:
       - trigger: state
         entity_id: input_select.battery_mode
-        not_to: Automatisk
+        not_to: auto
     actions:
       - action: input_datetime.set_datetime
         target: {entity_id: input_datetime.battery_manual_until}
@@ -239,7 +214,7 @@ automation:
           datetime: "{{ (now() + timedelta(hours=6)).strftime('%Y-%m-%d %H:%M:%S') }}"
 
   - id: battery_manual_timeout
-    alias: Batteri – tilbage til Automatisk
+    alias: Battery – back to auto
     triggers:
       - trigger: time
         at: input_datetime.battery_manual_until
@@ -247,15 +222,15 @@ automation:
         entity_id: sensor.growatt_battery_soc
         above: 99
     conditions:
-      - "{{ not is_state('input_select.battery_mode', 'Automatisk') }}"
-      - "{{ trigger.platform == 'time' or is_state('input_select.battery_mode', 'Lad op nu') }}"
+      - "{{ not is_state('input_select.battery_mode', 'auto') }}"
+      - "{{ trigger.platform == 'time' or is_state('input_select.battery_mode', 'charge') }}"
     actions:
       - action: input_select.select_option
         target: {entity_id: input_select.battery_mode}
-        data: {option: Automatisk}
+        data: {option: auto}
 
   - id: battery_write_budget_reset
-    alias: Batteri – nulstil skrivetæller
+    alias: Battery – reset write counter
     triggers:
       - trigger: time
         at: "00:00:05"
@@ -264,7 +239,7 @@ automation:
         target: {entity_id: counter.battery_inverter_writes_today}
 
   - id: battery_write_budget_exceeded
-    alias: Batteri – for mange skrivninger
+    alias: Battery – write budget exceeded
     triggers:
       - trigger: numeric_state
         entity_id: counter.battery_inverter_writes_today
@@ -273,7 +248,7 @@ automation:
       - action: persistent_notification.create
         data:
           notification_id: battery_write_budget
-          title: Batteri-styring sat på pause
+          title: Battery control paused
           message: >-
-            {{ states('counter.battery_inverter_writes_today') }} skrivninger til inverteren i dag.
-            Noget (fx Growatt-skyen) ændrer indstillingerne tilbage. Styringen genoptages efter midnat.
+            {{ states('counter.battery_inverter_writes_today') }} writes to the inverter today.
+            Something (e.g. the Growatt cloud) keeps reverting the settings. Control resumes after midnight.
