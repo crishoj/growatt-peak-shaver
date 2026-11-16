@@ -1,5 +1,7 @@
 # Electricity prices for price area DK1 with grid company N1 (adjust area and tariffs for your location).
 # Spot: Energinet open API (DayAheadPrices, 15-min, DKK/MWh), polled every 30 min (API is rate-limited).
+# The last good response is cached in sensor.spot_prices_cache, which survives restarts, so a failed fetch,
+# a rate-limit reply (HTTP 429 with a JSON error body) or a network drop never leaves the planner without prices.
 # Total price = (spot + N1 tariff + Energinet tariffs + elafgift + supplier markup) * 1.25 VAT.
 #
 # ⚠ Tariffs are hardcoded below. Update when they change:
@@ -20,11 +22,27 @@ rest:
           - records
 
 template:
+  # Cache of the last good price list: only updated when the API returned real records.
+  # Trigger-based template sensors restore their state and attributes after a restart.
+  - trigger:
+      - trigger: state
+        entity_id: sensor.spot_price_raw
+    condition:
+      - "{{ (state_attr('sensor.spot_price_raw', 'records') or []) | count >= 48 }}"
+    sensor:
+      - name: Spot prices cache
+        unique_id: spot_prices_cache_dk1
+        icon: mdi:database-clock
+        state: "{{ state_attr('sensor.spot_price_raw', 'records') | count }}"
+        attributes:
+          records: "{{ state_attr('sensor.spot_price_raw', 'records') }}"
+          fetched_at: "{{ now().isoformat() }}"
+
   - sensor:
       - name: Electricity price
         unique_id: electricity_price_total
         unit_of_measurement: DKK/kWh
-        availability: "{{ state_attr('sensor.spot_price_raw', 'records') is not none }}"
+        availability: "{{ state_attr('sensor.spot_prices_cache', 'records') is not none }}"
         # Per-quarter list for today+tomorrow: [{start, spot, total}], used by the dashboard.
         attributes:
           prices: >-
@@ -33,7 +51,7 @@ template:
             {% set markup = 0.0 %}
             {% set vat = 1.25 %}
             {% set ns = namespace(out=[]) %}
-            {% for r in state_attr('sensor.spot_price_raw', 'records') or [] %}
+            {% for r in state_attr('sensor.spot_prices_cache', 'records') or [] %}
               {% set t = strptime(r.TimeDK, '%Y-%m-%dT%H:%M:%S') %}
               {% set h = t.hour %}
               {% set winter = t.month in [10, 11, 12, 1, 2, 3] %}
@@ -82,7 +100,29 @@ template:
           {{ ns.start[11:16] ~ ' (' ~ '%.2f' % ns.best ~ ' kr)' if ns.start else 'n/a' }}
 
 
+automation:
+  # Retry sooner than the 30-minute poll when the cache is missing data: after a failed or rate-limited
+  # fetch, or in the afternoon when tomorrow's prices (published ~13:00) have not arrived yet.
+  # Every 5 minutes at most, so the API's rate limit is respected.
+  - id: prices_refresh_when_missing
+    alias: Prices – refresh when missing
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+    conditions:
+      - >-
+        {% set recs = state_attr('sensor.spot_prices_cache', 'records') or [] %}
+        {% set have_today = recs | selectattr('TimeDK', 'search', '^' ~ now().strftime('%Y-%m-%d')) | list | count >= 92 %}
+        {% set tomorrow = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+        {% set have_tomorrow = recs | selectattr('TimeDK', 'search', '^' ~ tomorrow) | list | count >= 92 %}
+        {{ not have_today or (now().hour >= 13 and not have_tomorrow) }}
+    actions:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.spot_price_raw
+
 recorder:
   exclude:
     entities:
       - sensor.spot_price_raw
+      - sensor.spot_prices_cache

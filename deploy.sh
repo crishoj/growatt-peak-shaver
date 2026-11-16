@@ -27,6 +27,7 @@ FILES=(
   "pi/kanshi/config:.config/kanshi/config"
   "tools/hastate.py:growatt-peak-shaver/tools/hastate.py"
   "tools/write_test.sh:growatt-peak-shaver/tools/write_test.sh"
+  "pi/networkmanager/wifi-powersave-off.conf:growatt-peak-shaver/pi/networkmanager/wifi-powersave-off.conf"
 )
 REQUIRED_SECRETS=(growatt_serial_port kiosk_user_id support_contact)
 
@@ -53,6 +54,9 @@ BACKUP="deploy-backup-$(date +%Y%m%d-%H%M%S).tar"
 DSTS=$(printf '%s\n' "${FILES[@]}" | cut -d: -f2 | tr '\n' ' ')
 ssh "$HOST" "tar -cf /tmp/$BACKUP --ignore-failed-read $DSTS 2>/dev/null; echo backup: /tmp/$BACKUP"
 tar -C "$STAGE" -cf - . | ssh "$HOST" "sudo tar -C ~ --no-same-owner -xf - && sudo chown -R \$USER: bin .config growatt-peak-shaver && chmod +x bin/kiosk.sh growatt-peak-shaver/tools/*.sh"
+
+# System files (need root, live outside the home directory)
+ssh "$HOST" "sudo install -m 644 growatt-peak-shaver/pi/networkmanager/wifi-powersave-off.conf /etc/NetworkManager/conf.d/"
 
 echo "== Validating Home Assistant config"
 if ! ssh "$HOST" "sudo docker exec homeassistant hass --script check_config -c /config > /tmp/check.log 2>&1 && ! grep -qiE 'invalid config|failed config' /tmp/check.log"; then
