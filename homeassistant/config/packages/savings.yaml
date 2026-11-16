@@ -1,11 +1,13 @@
 # What the battery charged from the grid, what that cost, what its energy was worth — and the saving.
 #
 #   cost   = Σ (grid charge power × price at that moment)          — only while the inverter is in "charge"
-#   value  = Σ (battery discharge power × price at that moment)    — what the house didn't have to buy
+#   value  = Σ (min(battery discharge, house load) × price)        — what the house didn't have to buy
+#            (battery power sold to the grid is not valued at the import price)
 #   saving = value − cost
 #
 # Approximation: solar charging is counted as free (in winter it is ~0) and the house is assumed to
-# have bought every kWh the battery delivered at the current price. Daily figures for the dashboard come
+# have bought every kWh of house load the battery covered at the current price.
+# History before these sensors existed was back-filled once with tools/backfill_savings.py. Daily figures for the dashboard come
 # from long-term statistics of the cumulative sensors below (statistics-graph, period: day).
 
 template:
@@ -32,7 +34,8 @@ template:
         unit_of_measurement: DKK/h
         state_class: measurement
         state: >-
-          {{ (states('sensor.growatt_battery_discharge_power') | float(0) / 1000
+          {{ ([states('sensor.growatt_battery_discharge_power') | float(0),
+               states('sensor.growatt_house_consumption') | float(0)] | min / 1000
               * states('sensor.electricity_price') | float(0)) | round(4) }}
 
       - name: Battery saving total
