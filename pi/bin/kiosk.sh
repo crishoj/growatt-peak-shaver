@@ -24,15 +24,16 @@ done
 PID=$!
 
 # Chromium sometimes restores its saved window size instead of honouring --kiosk, occasionally *after*
-# the window first appears. Ask the compositor to *set* fullscreen (idempotent, unlike a toggle) a few
-# times while the page settles.
+# the window first appears. labwc treats a fullscreen request as a toggle, so only ask while the window
+# is NOT fullscreen, and check again a few times while the page settles.
 for _ in $(seq 1 30); do
   wlrctl toplevel find app_id:chromium 2>/dev/null && break
   sleep 1
 done
-for delay in 2 3 5 10; do
+for delay in 2 3 5 10 20; do
   sleep "$delay"
-  wlrctl toplevel fullscreen app_id:chromium 2>/dev/null || true
+  wlrctl toplevel find app_id:chromium state:fullscreen 2>/dev/null \
+    || wlrctl toplevel fullscreen app_id:chromium 2>/dev/null || true
 done
 
 wait $PID

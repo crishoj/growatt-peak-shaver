@@ -22,19 +22,20 @@ sensor:
     max_sub_interval:
       minutes: 5
 
+# Names chosen so the entity ids are sensor.battery_peak_shaved_{daily,monthly,yearly} (the dashboard uses them).
 utility_meter:
   battery_peak_shaved_daily:
-    name: Peak shaved today
+    name: Battery peak shaved daily
     unique_id: battery_peak_shaved_daily
     source: sensor.battery_peak_shaved_energy
     cycle: daily
   battery_peak_shaved_monthly:
-    name: Peak shaved this month
+    name: Battery peak shaved monthly
     unique_id: battery_peak_shaved_monthly
     source: sensor.battery_peak_shaved_energy
     cycle: monthly
   battery_peak_shaved_yearly:
-    name: Peak shaved this year
+    name: Battery peak shaved yearly
     unique_id: battery_peak_shaved_yearly
     source: sensor.battery_peak_shaved_energy
     cycle: yearly

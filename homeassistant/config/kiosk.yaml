@@ -116,10 +116,14 @@ views:
 
               Kl. øverst · kr/kWh inkl. afgifter og moms · ⚡ lader fra nettet · 🔋 batteriet bruges
           - type: history-graph
-            title: Batteri og elpris
+            title: Batteri
             hours_to_show: 24
             entities:
               - entity: sensor.growatt_battery_soc
                 name: Batteri %
+          - type: history-graph
+            title: Elpris
+            hours_to_show: 24
+            entities:
               - entity: sensor.electricity_price
                 name: Elpris
