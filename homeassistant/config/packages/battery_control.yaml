@@ -10,7 +10,8 @@
 # Failsafe: if the Pi is down the inverter keeps the original behaviour (hold 01-17, battery used from 17).
 #
 # Mode (input_select.battery_mode; language-neutral codes, the dashboard cards translate them):
-#   auto   -> plan: charge in the cheapest block before the 17-21 peak if it pays, hold until the peak, use it at the peak
+#   auto   -> use the battery at the 17-21 peak; before it, charge in the cheapest block if that pays, and hold
+#             the charge whenever the current price is clearly below the coming peak price
 #   normal -> use the battery now
 #   hold   -> keep the charge for later
 #   charge -> charge from the grid now (returns to auto when full)
@@ -76,14 +77,18 @@ template:
                 {% if ns.best is none or avg < ns.best %}{% set ns.best = avg %}{% set ns.i = i %}{% endif %}
               {% endif %}
             {% endfor %}
-            {% if peak | count == 16 and ns.i is not none %}
+            {% if peak | count == 16 %}
               {% set pavg = (peak | sum) / 16 %}
-              {% set last = cand[ns.i + n - 1].start %}
-              {% set ce = (strptime(last, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
-              {% set gain = eff * pavg - ns.best %}
-              {{ {'ok': true, 'profitable': gain > margin, 'charge_start': cand[ns.i].start, 'charge_end': ce,
-                  'peak_start': ps, 'charge_price': ns.best | round(2), 'peak_price': pavg | round(2),
-                  'saving': (gain * 0.9 * cap) | round(0) | int} }}
+              {% set out = {'ok': true, 'profitable': false, 'peak_start': ps, 'peak_price': pavg | round(2),
+                            'hold_below': (pavg - margin) | round(2)} %}
+              {% if ns.i is not none %}
+                {% set last = cand[ns.i + n - 1].start %}
+                {% set ce = (strptime(last, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
+                {% set gain = eff * pavg - ns.best %}
+                {% set out = dict(out, profitable=gain > margin, charge_start=cand[ns.i].start, charge_end=ce,
+                                  charge_price=ns.best | round(2), saving=(gain * 0.9 * cap) | round(0) | int) %}
+              {% endif %}
+              {{ out }}
             {% else %}
               {{ {'ok': false} }}
             {% endif %}
@@ -91,7 +96,8 @@ template:
       - name: Battery plan
         unique_id: battery_plan
         icon: mdi:calendar-clock
-        # waiting (no prices yet) | not_profitable | planned — details in the attributes
+        # waiting (no peak prices yet) | planned (a grid charge pays) | not_profitable (no grid charge;
+        # the battery is still held for the peak whenever the current price is below hold_below)
         state: >-
           {% if not plan.ok %}waiting
           {% elif not plan.profitable %}not_profitable
@@ -104,6 +110,7 @@ template:
           peak_start: "{{ plan.get('peak_start') }}"
           charge_price: "{{ plan.get('charge_price') }}"
           peak_price: "{{ plan.get('peak_price') }}"
+          hold_below: "{{ plan.get('hold_below') }}"
           saving: "{{ plan.get('saving') }}"
 
   # ---------- What the inverter should be doing right now ----------
@@ -116,9 +123,11 @@ template:
           {% else %}
             {% set p = states.sensor.battery_plan.attributes if states.sensor.battery_plan is not none else {} %}
             {% set nowk = now().strftime('%Y-%m-%dT%H:%M:%S') %}
-            {% if not p.get('profitable', false) or 17 <= now().hour < 21 %}normal
-            {% elif p.charge_start <= nowk < p.charge_end %}charge
-            {% else %}hold
+            {% set price = states('sensor.electricity_price') | float(none) %}
+            {% if 17 <= now().hour < 21 %}normal
+            {% elif p.get('profitable', false) and p.charge_start <= nowk < p.charge_end %}charge
+            {% elif p.get('ok', false) and price is not none and price < p.hold_below | float(0) %}hold
+            {% else %}normal
             {% endif %}
           {% endif %}
 

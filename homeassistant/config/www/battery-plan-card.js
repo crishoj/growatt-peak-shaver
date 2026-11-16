@@ -23,6 +23,7 @@ const DEFAULTS = {
   charge_kw: 4.0,    // grid charge power (measured)
   house_kw: 2.0,     // typical winter consumption the battery covers when in use
   min_soc: 10,
+  margin: 0.15,      // hold only if the current price is at least this much below the coming peak price
   compact: false,
   summary: true,
 };
@@ -185,15 +186,21 @@ class BatteryBaseCard extends HTMLElement {
   }
 
   // What the inverter will be doing at time t (mirrors battery_desired_state + the inverter's time window).
-  stateAt(t, ctx) {
+  stateAt(t, price, ctx) {
     const h = t.getHours();
     let mode = ctx.mode;
     if (mode !== "auto" && ctx.manualUntil && t >= ctx.manualUntil) mode = "auto";
     let want;
     if (["normal", "hold", "charge"].includes(mode)) want = mode;
-    else if (!ctx.plan.profitable || (h >= 17 && h < 21)) want = "normal";
-    else if (ctx.plan.charge_start <= key(t) && key(t) < ctx.plan.charge_end) want = "charge";
-    else want = "hold";
+    else if (h >= 17 && h < 21) want = "normal";
+    else if (ctx.plan.profitable && ctx.plan.charge_start <= key(t) && key(t) < ctx.plan.charge_end) want = "charge";
+    else {
+      // hold if the price now is clearly below the next 17-21 peak (today's before 17, else tomorrow's)
+      const d = new Date(t);
+      if (h >= 21) d.setDate(d.getDate() + 1);
+      const peak = ctx.peakAvg[key(d).slice(0, 10)];
+      want = peak !== undefined && price < peak - this._config.margin ? "hold" : "normal";
+    }
     // hold/charge only act inside the Battery First window; outside it the battery is used.
     const m = h * 60 + t.getMinutes();
     if (want !== "normal" && !(m >= ctx.winStart && m <= ctx.winEnd)) want = "normal";
@@ -212,7 +219,15 @@ class BatteryBaseCard extends HTMLElement {
       plan: this.st("plan")?.attributes || {},
       winStart: Math.floor(rawStart / 256) * 60 + (rawStart % 256),
       winEnd: Math.floor(rawEnd / 256) * 60 + (rawEnd % 256),
+      peakAvg: {},
     };
+    // average 17-21 price per day (only days with all 16 quarters known)
+    const byDay = {};
+    for (const p of prices) {
+      const h = Number(p.start.slice(11, 13));
+      if (h >= 17 && h < 21) (byDay[p.start.slice(0, 10)] ||= []).push(p.total);
+    }
+    for (const [d, v] of Object.entries(byDay)) if (v.length === 16) ctx.peakAvg[d] = v.reduce((a, b) => a + b, 0) / 16;
     const q0 = new Date();
     q0.setMinutes(Math.floor(q0.getMinutes() / 15) * 15, 0, 0);
     const quarters = prices.filter((p) => p.start >= key(q0)).slice(0, c.hours * 4);
@@ -220,7 +235,7 @@ class BatteryBaseCard extends HTMLElement {
     let soc = Number(this.st("soc")?.state) || c.min_soc;
     const rows = quarters.map((p) => {
       const t = parseLocal(p.start);
-      const st = this.stateAt(t, ctx);
+      const st = this.stateAt(t, p.total, ctx);
       const startSoc = soc;
       if (st === "charge") soc = Math.min(100, soc + ((c.charge_kw * QUARTER_H * 0.95) / c.capacity_kwh) * 100);
       else if (st === "normal") soc = Math.max(c.min_soc, soc - ((c.house_kw * QUARTER_H) / c.capacity_kwh) * 100);
@@ -368,12 +383,11 @@ class BatteryPlanText extends BatteryBaseCard {
         const full = ctx.mode === "charge" ? this.t("manual_until_full") : "";
         lines.push(`<span class="dim">${this.t("manual_until", { auto: this.t("mode_auto"), t: hm(ctx.manualUntil) })}${full}</span>`);
       }
-    } else if (planState === "not_profitable") {
-      lines.push(this.t("not_profitable"));
-    } else if (planState !== "planned") {
+    } else if (planState !== "planned" && planState !== "not_profitable") {
       lines.push(this.t("waiting"));
     } else {
-      if (charge.length) {
+      if (planState === "not_profitable") lines.push(this.t("not_profitable"));
+      if (planState === "planned" && charge.length) {
         lines.push(this.t("plan_charge", { range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) }));
       }
       if (use.length) {
