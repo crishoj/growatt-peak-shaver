@@ -27,6 +27,7 @@ FILES=(
   "pi/kanshi/config:.config/kanshi/config"
   "tools/hastate.py:growatt-peak-shaver/tools/hastate.py"
   "tools/write_test.sh:growatt-peak-shaver/tools/write_test.sh"
+  "tools/screenshot.sh:growatt-peak-shaver/tools/screenshot.sh"
   "pi/networkmanager/wifi-powersave-off.conf:growatt-peak-shaver/pi/networkmanager/wifi-powersave-off.conf"
 )
 REQUIRED_SECRETS=(growatt_serial_port kiosk_user_id support_contact)
