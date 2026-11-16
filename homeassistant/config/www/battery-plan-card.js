@@ -1,37 +1,248 @@
-// battery-plan-card — next-24h view of price, battery plan and expected battery level.
-// Self-contained Lovelace card (no HACS). Reads:
-//   sensor.electricity_price      attributes.prices = [{start, spot, total}, ...] (15-min, local time strings)
-//   sensor.battery_plan           attributes.{profitable, charge_start, charge_end, peak_start, saving}
-//   input_select.battery_mode     Automatisk | Brug batteriet | Gem strømmen | Lad op nu
-//   input_datetime.battery_manual_until
-//   sensor.growatt_battery_soc, sensor.growatt_battery_first_slot1_{start,end}_raw (inverter window)
-// The state logic mirrors sensor.battery_desired_state in packages/battery_control.yaml.
+// growatt-peak-shaver dashboard cards (no HACS needed).
+//
+//   custom:battery-panel-card   the whole first screen: status line, plan graph, mode buttons, plan text
+//   custom:battery-plan-card    plan graph only (price bars coloured by what the battery does + expected SOC)
+//   custom:battery-plan-text    the plan in words
+//   custom:battery-status-card  one-line live status
+//   custom:battery-mode-card    the four mode buttons
+//
+// Options (all cards):
+//   language: da | en           default: the Home Assistant user's language, falling back to English
+//   currency: kr                shown after prices
+//   hours: 24                   graph horizon
+//   capacity_kwh / charge_kw / house_kw / min_soc   simulation parameters (defaults measured on the reference system)
+//   entities: { key: entity_id }  override any entity id from DEFAULT_ENTITIES
+//
+// The backend (packages/*.yaml) only deals in codes and numbers; every user-facing string is in STRINGS below.
+// The simulation mirrors sensor.battery_desired_state in packages/battery_control.yaml.
 
-const CAP_KWH = 6.5;        // usable kWh per 100 % SOC (measured)
-const CHARGE_KW = 4.0;      // grid charge power (measured)
-const HOUSE_KW = 2.0;       // typical winter consumption the battery covers in "normal"
-const MIN_SOC = 10;
-const QUARTER_H = 0.25;
+const DEFAULTS = {
+  hours: 24,
+  currency: "kr",
+  capacity_kwh: 6.5, // usable kWh per 100 % SOC (measured)
+  charge_kw: 4.0,    // grid charge power (measured)
+  house_kw: 2.0,     // typical winter consumption the battery covers when in use
+  min_soc: 10,
+  compact: false,
+  summary: true,
+};
+
+const DEFAULT_ENTITIES = {
+  price: "sensor.electricity_price",
+  plan: "sensor.battery_plan",
+  mode: "input_select.battery_mode",
+  manual_until: "input_datetime.battery_manual_until",
+  actual: "sensor.battery_actual_state",
+  writes: "counter.battery_inverter_writes_today",
+  contact: "input_text.battery_support_contact",
+  soc: "sensor.growatt_battery_soc",
+  charge_power: "sensor.growatt_battery_charge_power",
+  discharge_power: "sensor.growatt_battery_discharge_power",
+  import_power: "sensor.growatt_grid_import_power",
+  export_power: "sensor.growatt_grid_export_power",
+  house_power: "sensor.growatt_house_consumption",
+  pv_power: "sensor.growatt_pv_power",
+  window_start: "sensor.growatt_battery_first_slot1_start_raw",
+  window_end: "sensor.growatt_battery_first_slot1_end_raw",
+};
+
+const STRINGS = {
+  da: {
+    mode_auto: "Automatisk", mode_normal: "Brug batteriet", mode_hold: "Gem strømmen", mode_charge: "Lad op nu",
+    legend_charge: "Lader fra elnettet", legend_use: "Batteriet bruges", legend_hold: "Gemmer strømmen",
+    legend_empty: "Tomt", legend_soc: "Forventet batteri %", unit_price: "{cur}/kWh",
+    now: "nu", tomorrow: "i morgen", no_prices: "Ingen priser endnu.", title: "Plan for de næste {h} timer",
+    range: "kl. {a}–{b}",
+    head_charge: "⚡ Lader batteriet fra elnettet",
+    head_hold_tonight: "🔒 Gemmer strømmen til i aften",
+    head_hold: "🔒 Gemmer strømmen til senere",
+    head_covering: "🏠 Batteriet dækker husets forbrug",
+    head_empty: "🏠 Batteriet er tomt – huset bruger elnettet",
+    manual: "Manuel tilstand: <b>{mode}</b>",
+    manual_until: "Går tilbage til {auto} kl. {t}", manual_until_full: " eller når batteriet er fuldt",
+    waiting: "Venter på elpriser …",
+    not_profitable: "I dag kan det ikke betale sig at lade fra elnettet – prisforskellen er for lille.",
+    plan_charge: "Lader {range}, når strømmen er billigst ({price})",
+    plan_use: "Bruger strømmen {range}, når den er dyrest ({price})",
+    saving: "Forventet besparelse ca. {amount}",
+    summary_cycle: "Lader {kwh} kWh for ca. {cost} · bruges når strømmen koster ca. {value} · besparelse ca. <b>{net}</b>",
+    summary_use: "Batteriet dækker ca. {kwh} kWh (værdi ca. {value})",
+    summary_none: "Ingen planlagt opladning",
+    paused: "⚠️ Automatisk styring er sat på pause i dag – {who}.",
+    paused_call: "ring til {name}", paused_setup: "kontakt den, der har sat systemet op",
+    st_idle: "batteriet hviler", st_charging: "batteriet lader {kw}", st_discharging: "batteriet aflader {kw}",
+    st_house: "huset bruger {kw}", st_import: "trækker {kw} fra elnettet", st_export: "sender {kw} til elnettet",
+    st_grid_none: "intet fra elnettet", st_price: "elpris {price}",
+  },
+  en: {
+    mode_auto: "Automatic", mode_normal: "Use battery", mode_hold: "Save power", mode_charge: "Charge now",
+    legend_charge: "Charging from grid", legend_use: "Battery in use", legend_hold: "Saving power",
+    legend_empty: "Empty", legend_soc: "Expected battery %", unit_price: "{cur}/kWh",
+    now: "now", tomorrow: "tomorrow", no_prices: "No prices yet.", title: "Plan for the next {h} hours",
+    range: "{a}–{b}",
+    head_charge: "⚡ Charging the battery from the grid",
+    head_hold_tonight: "🔒 Saving power for tonight",
+    head_hold: "🔒 Saving power for later",
+    head_covering: "🏠 The battery is powering the house",
+    head_empty: "🏠 Battery empty – the house runs on the grid",
+    manual: "Manual mode: <b>{mode}</b>",
+    manual_until: "Returns to {auto} at {t}", manual_until_full: " or when the battery is full",
+    waiting: "Waiting for prices …",
+    not_profitable: "Charging from the grid doesn't pay today – the price difference is too small.",
+    plan_charge: "Charging {range}, when power is cheapest ({price})",
+    plan_use: "Using it {range}, when power is most expensive ({price})",
+    saving: "Expected saving approx. {amount}",
+    summary_cycle: "Charges {kwh} kWh for approx. {cost} · used when power costs approx. {value} · saving approx. <b>{net}</b>",
+    summary_use: "The battery covers approx. {kwh} kWh (worth approx. {value})",
+    summary_none: "No charging planned",
+    paused: "⚠️ Automatic control is paused for today – {who}.",
+    paused_call: "call {name}", paused_setup: "contact whoever set this up",
+    st_idle: "battery idle", st_charging: "battery charging {kw}", st_discharging: "battery discharging {kw}",
+    st_house: "house uses {kw}", st_import: "drawing {kw} from the grid", st_export: "exporting {kw} to the grid",
+    st_grid_none: "nothing from the grid", st_price: "price {price}",
+  },
+};
+
+const MODES = [
+  { code: "normal", icon: "mdi:home-battery-outline" },
+  { code: "hold", icon: "mdi:battery-lock" },
+  { code: "charge", icon: "mdi:battery-charging-high" },
+  { code: "auto", icon: "mdi:robot-happy-outline" },
+];
 
 const COLORS = {
-  charge: "#43a047",   // ⚡ charging from grid
-  use: "#fb8c00",      // 🔋 battery covers the house
-  hold: "#90a4ae",     // 🔒 saving for later
-  normal: "#cfd8dc",   // nothing special
+  charge: "#43a047", // charging from grid
+  use: "#fb8c00",    // battery covers the house
+  hold: "#90a4ae",   // saving for later
+  normal: "#cfd8dc", // battery empty / nothing special
   soc: "#fdd835",
   now: "#1e88e5",
 };
 
+const QUARTER_H = 0.25;
 const pad = (n) => String(n).padStart(2, "0");
 const key = (d) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
-const parseLocal = (s) => new Date(s.replace(" ", "T"));
+const parseLocal = (s) => new Date(String(s).replace(" ", "T"));
+const hm = (t) => `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+const plus15 = (t) => new Date(t.getTime() + 15 * 60 * 1000);
 
-class BatteryPlanCard extends HTMLElement {
+// ---------------------------------------------------------------------------------------------------------------
+// Shared base: config, i18n, number formatting, re-render throttling and the plan simulation.
+class BatteryBaseCard extends HTMLElement {
   setConfig(config) {
-    this._config = { hours: 24, compact: false, summary: true, ...config };
+    this._config = { ...DEFAULTS, ...this.constructor.defaults, ...config };
+    this._e = { ...DEFAULT_ENTITIES, ...(config.entities || {}) };
   }
 
+  getCardSize() {
+    return 3;
+  }
+
+  // Entities whose changes trigger a re-render (subclasses extend).
+  get watched() {
+    return ["price", "plan", "mode", "manual_until", "actual", "soc", "writes"];
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const sig = this.watched.map((k) => hass.states[this._e[k]]?.last_updated).join("|") + "|" + new Date().getMinutes();
+    if (sig === this._sig) return;
+    this._sig = sig;
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this.render();
+  }
+
+  get lang() {
+    const l = (this._config.language || this._hass?.locale?.language || this._hass?.language || "en").slice(0, 2);
+    return STRINGS[l] ? l : "en";
+  }
+
+  t(k, vars = {}) {
+    const s = STRINGS[this.lang][k] ?? STRINGS.en[k] ?? k;
+    return s.replace(/\{(\w+)\}/g, (_, v) => (vars[v] ?? `{${v}}`));
+  }
+
+  num(v, digits) {
+    return new Intl.NumberFormat(this.lang, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+  }
+
+  money(v, digits = 2) {
+    return `${this.num(v, digits)} ${this._config.currency}`;
+  }
+
+  kw(watts) {
+    return `${this.num(watts / 1000, 1)} kW`;
+  }
+
+  st(k) {
+    return this._hass.states[this._e[k]];
+  }
+
+  range(a, b) {
+    const short = a.getMinutes() === 0 && b.getMinutes() === 0;
+    return this.t("range", short ? { a: pad(a.getHours()), b: pad(b.getHours()) } : { a: hm(a), b: hm(b) });
+  }
+
+  // What the inverter will be doing at time t (mirrors battery_desired_state + the inverter's time window).
+  stateAt(t, ctx) {
+    const h = t.getHours();
+    let mode = ctx.mode;
+    if (mode !== "auto" && ctx.manualUntil && t >= ctx.manualUntil) mode = "auto";
+    let want;
+    if (["normal", "hold", "charge"].includes(mode)) want = mode;
+    else if (!ctx.plan.profitable || (h >= 17 && h < 21)) want = "normal";
+    else if (ctx.plan.charge_start <= key(t) && key(t) < ctx.plan.charge_end) want = "charge";
+    else want = "hold";
+    // hold/charge only act inside the Battery First window; outside it the battery is used.
+    const m = h * 60 + t.getMinutes();
+    if (want !== "normal" && !(m >= ctx.winStart && m <= ctx.winEnd)) want = "normal";
+    return want;
+  }
+
+  simulate() {
+    const c = this._config;
+    const prices = this.st("price")?.attributes?.prices || [];
+    const rawStart = Number(this.st("window_start")?.state ?? 256);
+    const rawEnd = Number(this.st("window_end")?.state ?? 4352);
+    const mu = this.st("manual_until")?.state;
+    const ctx = {
+      mode: this.st("mode")?.state || "auto",
+      manualUntil: mu && mu !== "unknown" ? parseLocal(mu) : null,
+      plan: this.st("plan")?.attributes || {},
+      winStart: Math.floor(rawStart / 256) * 60 + (rawStart % 256),
+      winEnd: Math.floor(rawEnd / 256) * 60 + (rawEnd % 256),
+    };
+    const q0 = new Date();
+    q0.setMinutes(Math.floor(q0.getMinutes() / 15) * 15, 0, 0);
+    const quarters = prices.filter((p) => p.start >= key(q0)).slice(0, c.hours * 4);
+
+    let soc = Number(this.st("soc")?.state) || c.min_soc;
+    const rows = quarters.map((p) => {
+      const t = parseLocal(p.start);
+      const st = this.stateAt(t, ctx);
+      const startSoc = soc;
+      if (st === "charge") soc = Math.min(100, soc + ((c.charge_kw * QUARTER_H * 0.95) / c.capacity_kwh) * 100);
+      else if (st === "normal") soc = Math.max(c.min_soc, soc - ((c.house_kw * QUARTER_H) / c.capacity_kwh) * 100);
+      // A full battery in "charge" is effectively holding; an empty one in "normal" isn't covering anything.
+      let shown = st;
+      if (st === "charge" && startSoc >= 100) shown = "hold";
+      if (st === "normal") shown = startSoc > c.min_soc + 0.5 ? "use" : "normal";
+      return { t, price: p.total, state: shown, soc: startSoc };
+    });
+
+    const sum = { chargeKwh: 0, chargeCost: 0, useKwh: 0, useValue: 0 };
+    rows.forEach((r, i) => {
+      const d = (((rows[i + 1]?.soc ?? r.soc) - r.soc) / 100) * c.capacity_kwh;
+      if (r.state === "charge" && d > 0) { sum.chargeKwh += d; sum.chargeCost += d * r.price; }
+      if (r.state === "use" && d < 0) { sum.useKwh += -d; sum.useValue += -d * r.price; }
+    });
+    return { rows, sum, ctx };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+class BatteryPlanCard extends BatteryBaseCard {
   getCardSize() {
     return 4;
   }
@@ -40,94 +251,17 @@ class BatteryPlanCard extends HTMLElement {
     return { columns: "full", rows: 4, min_rows: 3 };
   }
 
-  set hass(hass) {
-    this._hass = hass;
-    const sig = ["sensor.electricity_price", "sensor.battery_plan", "input_select.battery_mode",
-      "sensor.growatt_battery_soc", "input_datetime.battery_manual_until"]
-      .map((e) => hass.states[e]?.last_updated).join("|") + "|" + new Date().getMinutes();
-    if (sig === this._sig) return;
-    this._sig = sig;
-    this._render();
+  get watched() {
+    return [...super.watched, "window_start", "window_end"];
   }
 
-  // What the inverter will be doing at time t (mirrors battery_desired_state + inverter window).
-  _stateAt(t, ctx) {
-    const h = t.getHours();
-    const k = key(t);
-    let mode = ctx.mode;
-    if (mode !== "Automatisk" && ctx.manualUntil && t >= ctx.manualUntil) mode = "Automatisk";
-
-    let want;
-    if (mode === "Brug batteriet") want = "normal";
-    else if (mode === "Gem strømmen") want = "hold";
-    else if (mode === "Lad op nu") want = "charge";
-    else if (!ctx.plan.profitable || (h >= 17 && h < 21)) want = "normal";
-    else if (ctx.plan.charge_start <= k && k < ctx.plan.charge_end) want = "charge";
-    else want = "hold";
-
-    // hold/charge only act inside the inverter's Battery First window; outside it the battery is used.
-    const m = h * 60 + t.getMinutes();
-    const inWindow = m >= ctx.winStart && m <= ctx.winEnd;
-    if (want !== "normal" && !inWindow) want = "normal";
-    return want;
-  }
-
-  _render() {
-    const hass = this._hass;
-    if (!hass) return;
-    const prices = hass.states["sensor.electricity_price"]?.attributes?.prices || [];
-    const planAttr = hass.states["sensor.battery_plan"]?.attributes || {};
-    const rawStart = Number(hass.states["sensor.growatt_battery_first_slot1_start_raw"]?.state ?? 256);
-    const rawEnd = Number(hass.states["sensor.growatt_battery_first_slot1_end_raw"]?.state ?? 4352);
-    const mu = hass.states["input_datetime.battery_manual_until"]?.state;
-    const ctx = {
-      mode: hass.states["input_select.battery_mode"]?.state || "Automatisk",
-      manualUntil: mu && mu !== "unknown" ? parseLocal(mu) : null,
-      plan: planAttr,
-      winStart: Math.floor(rawStart / 256) * 60 + (rawStart % 256),
-      winEnd: Math.floor(rawEnd / 256) * 60 + (rawEnd % 256),
-    };
-
-    const now = new Date();
-    const q0 = new Date(now);
-    q0.setMinutes(Math.floor(now.getMinutes() / 15) * 15, 0, 0);
-    const from = key(q0);
-    const quarters = prices.filter((p) => p.start >= from).slice(0, this._config.hours * 4);
-
-    // Simulate expected SOC quarter by quarter.
-    let soc = Number(hass.states["sensor.growatt_battery_soc"]?.state) || MIN_SOC;
-    const rows = quarters.map((p) => {
-      const t = parseLocal(p.start);
-      let st = this._stateAt(t, ctx);
-      const startSoc = soc;
-      if (st === "charge") soc = Math.min(100, soc + (CHARGE_KW * QUARTER_H * 0.95 / CAP_KWH) * 100);
-      else if (st === "normal") soc = Math.max(MIN_SOC, soc - (HOUSE_KW * QUARTER_H / CAP_KWH) * 100);
-      // A full battery in "charge" is effectively holding; an empty one in "normal" isn't covering anything.
-      let shown = st;
-      if (st === "charge" && startSoc >= 100) shown = "hold";
-      if (st === "normal") shown = startSoc > MIN_SOC + 0.5 ? "use" : "normal";
-      return { t, price: p.total, state: shown, soc: startSoc };
-    });
-
-    // Summary (rough): cost of planned charging vs value of the energy used.
-    let chargeKwh = 0, chargeCost = 0, useKwh = 0, useValue = 0;
-    rows.forEach((r, i) => {
-      const next = rows[i + 1]?.soc ?? r.soc;
-      const d = ((next - r.soc) / 100) * CAP_KWH;
-      if (r.state === "charge" && d > 0) { chargeKwh += d; chargeCost += d * r.price; }
-      if (r.state === "use" && d < 0) { useKwh += -d; useValue += -d * r.price; }
-    });
-
-    this._draw(rows, { chargeKwh, chargeCost, useKwh, useValue, mode: ctx.mode });
-  }
-
-  _draw(rows, sum) {
-    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+  render() {
+    const { rows, sum } = this.simulate();
     const compact = this._config.compact;
-    const W = 760, H = compact ? 150 : 230, L = 36, R = 34, T = 14, B = compact ? 22 : 34;
+    const W = 760, H = compact ? 150 : 230, L = 36, R = 34, T = 16, B = compact ? 22 : 34;
     const pw = W - L - R, ph = H - T - B;
     if (!rows.length) {
-      this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Ingen priser endnu.</div></ha-card>`;
+      this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">${this.t("no_prices")}</div></ha-card>`;
       return;
     }
     const maxP = Math.max(...rows.map((r) => r.price)) * 1.08;
@@ -145,37 +279,44 @@ class BatteryPlanCard extends HTMLElement {
         grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${T + ph}" class="grid"/>`;
       }
       if (r.t.getHours() === 0 && r.t.getMinutes() === 0 && i > 0) {
-        grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T - 6}" y2="${T + ph}" class="midnight"/>`;
-        labels += `<text x="${x(i) + 3}" y="${T + 2}" class="ax small">i morgen</text>`;
+        grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T - 4}" y2="${T + ph}" class="midnight"/>`;
+        labels += `<text x="${x(i) + 3}" y="${T - 5}" class="ax small">${this.t("tomorrow")}</text>`;
       }
     });
-    // price axis
     for (const p of [0, 1, 2, 3, 4, 5].filter((v) => v <= maxP)) {
       grid += `<line x1="${L}" x2="${L + pw}" y1="${yP(p)}" y2="${yP(p)}" class="grid"/>`;
       labels += `<text x="${L - 5}" y="${yP(p) + 4}" class="ax" text-anchor="end">${p}</text>`;
     }
-    // SOC axis + line
     for (const s of [0, 50, 100]) {
       labels += `<text x="${L + pw + 5}" y="${yS(s) + 4}" class="ax soc">${s}%</text>`;
     }
+    // price unit along the left axis, so it never collides with the "now" marker
+    labels += `<text transform="translate(9 ${T + ph / 2}) rotate(-90)" class="ax small" text-anchor="middle">${this.t("unit_price", { cur: this._config.currency })}</text>`;
+
     const pts = rows.map((r, i) => `${x(i) + bw / 2},${yS(r.soc)}`).join(" ");
-    const soc = `<polyline points="${pts}" fill="none" stroke="${COLORS.soc}" stroke-width="3" stroke-linejoin="round"/>`;
+    const socLine = `<polyline points="${pts}" fill="none" stroke="${COLORS.soc}" stroke-width="3" stroke-linejoin="round"/>`;
     const socNow = rows[0].soc;
-    const now = `<line x1="${L}" x2="${L}" y1="${T - 6}" y2="${T + ph}" stroke="${COLORS.now}" stroke-width="1"/>
-                 <circle cx="${L}" cy="${yS(socNow)}" r="4.5" fill="${COLORS.soc}" stroke="#8d7a00" stroke-width="1"/>
-                 <text x="${L + 7}" y="${yS(socNow) - 6}" class="ax socnow">${Math.round(socNow)}%</text>
-                 <text x="${L + 3}" y="${T + 2}" class="ax small" fill="${COLORS.now}">nu</text>`;
-    const kr = (v) => v.toFixed(0);
+    const labelY = yS(socNow) - 7 < T + 8 ? yS(socNow) + 16 : yS(socNow) - 7; // keep the % label inside the plot
+    const nowMarker = `<line x1="${L}" x2="${L}" y1="${T - 4}" y2="${T + ph}" stroke="${COLORS.now}" stroke-width="1"/>
+      <circle cx="${L}" cy="${yS(socNow)}" r="4.5" fill="${COLORS.soc}" stroke="#8d7a00" stroke-width="1"/>
+      <text x="${L + 7}" y="${labelY}" class="ax socnow">${Math.round(socNow)}%</text>
+      <text x="${L + 3}" y="${T - 5}" class="ax small" fill="${COLORS.now}">${this.t("now")}</text>`;
+
     const net = sum.useValue - sum.chargeCost;
     const summary = sum.chargeKwh > 0.1
-      ? `Lader ${sum.chargeKwh.toFixed(1)} kWh for ca. ${kr(sum.chargeCost)} kr · bruges når strømmen koster ca. ${kr(sum.useValue)} kr · gevinst ca. <b>${kr(net)} kr</b>`
+      ? this.t("summary_cycle", { kwh: this.num(sum.chargeKwh, 1), cost: this.money(sum.chargeCost, 0), value: this.money(sum.useValue, 0), net: this.money(net, 0) })
       : sum.useKwh > 0.1
-        ? `Batteriet dækker ca. ${sum.useKwh.toFixed(1)} kWh (værdi ca. ${kr(sum.useValue)} kr)`
-        : `Ingen planlagt opladning`;
+        ? this.t("summary_use", { kwh: this.num(sum.useKwh, 1), value: this.money(sum.useValue, 0) })
+        : this.t("summary_none");
+    const legend = [
+      [COLORS.charge, "legend_charge"], [COLORS.use, "legend_use"], [COLORS.hold, "legend_hold"], [COLORS.normal, "legend_empty"],
+    ].map(([c, k]) => `<span><i class="sw" style="background:${c}"></i>${this.t(k)}</span>`).join("")
+      + `<span><i class="sw" style="background:${COLORS.soc};height:3px;vertical-align:3px"></i>${this.t("legend_soc")}</span>`;
 
     this.shadowRoot.innerHTML = `
       <style>
-        ha-card { padding: 12px 12px 8px; }
+        ha-card { padding: 12px 12px 8px; height: 100%; box-sizing: border-box; }
+        ha-card.compact { padding: 6px 8px; }
         .title { font-size: 1.15em; font-weight: 500; margin: 0 4px 6px; }
         svg { width: 100%; height: auto; display: block; }
         .ax { font: 11px sans-serif; fill: var(--secondary-text-color); }
@@ -184,90 +325,64 @@ class BatteryPlanCard extends HTMLElement {
         .socnow { font-weight: 600; fill: #8d7a00; font-size: 12px; }
         .grid { stroke: var(--divider-color); stroke-width: 0.6; }
         .midnight { stroke: var(--secondary-text-color); stroke-dasharray: 3 3; }
-        .compact .legend { font-size: 0.72em; margin-top: 2px; }
-        .compact .sum { font-size: 0.8em; margin: 0 0 0 auto; }
-        .compact .foot { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-        .compact { padding: 6px 8px 6px; }
         .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 4px 2px; font-size: 0.85em; color: var(--secondary-text-color); }
+        .compact .legend { font-size: 0.72em; margin-top: 2px; }
         .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
         .sum { margin: 4px 4px 0; font-size: 0.9em; }
       </style>
       <ha-card class="${compact ? "compact" : ""}">
-        ${compact ? "" : `<div class="title">Plan for de næste ${Math.round(rows.length / 4)} timer</div>`}
-        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
-          ${grid}${bars}${soc}${now}${labels}
-          <text x="${L - 30}" y="${T - 2}" class="ax small">kr/kWh</text>
-        </svg>
-        <div class="${compact ? "foot" : ""}">
-        <div class="legend">
-          <span><i class="sw" style="background:${COLORS.charge}"></i>Lader fra nettet</span>
-          <span><i class="sw" style="background:${COLORS.use}"></i>Batteriet bruges</span>
-          <span><i class="sw" style="background:${COLORS.hold}"></i>Gemmer strømmen</span>
-          <span><i class="sw" style="background:${COLORS.normal}"></i>Tomt</span>
-          <span><i class="sw" style="background:${COLORS.soc};height:3px;vertical-align:3px"></i>Forventet batteri %</span>
-        </div>
+        ${compact ? "" : `<div class="title">${this.t("title", { h: Math.round(rows.length / 4) })}</div>`}
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${grid}${bars}${socLine}${nowMarker}${labels}</svg>
+        <div class="legend">${legend}</div>
         ${this._config.summary ? `<div class="sum">${summary}</div>` : ""}
-        </div>
       </ha-card>`;
   }
 }
 
-customElements.define("battery-plan-card", BatteryPlanCard);
-
-// battery-plan-text — the plan in words, from the same simulation as the graph (so the numbers agree).
-class BatteryPlanText extends BatteryPlanCard {
-  getCardSize() {
-    return 2;
+// ---------------------------------------------------------------------------------------------------------------
+class BatteryPlanText extends BatteryBaseCard {
+  get watched() {
+    return [...super.watched, "contact", "window_start", "window_end"];
   }
 
-  _draw(rows, sum) {
-    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
-    const hass = this._hass;
-    const st = hass.states["sensor.battery_actual_state"]?.state;
-    const mode = hass.states["input_select.battery_mode"]?.state || "Automatisk";
-    const plan = hass.states["sensor.battery_plan"]?.attributes || {};
-    const soc = Number(hass.states["sensor.growatt_battery_soc"]?.state) || 0;
-    const mu = hass.states["input_datetime.battery_manual_until"]?.state;
-    const paused = Number(hass.states["counter.battery_inverter_writes_today"]?.state) >= 12;
-    const contact = hass.states["input_text.battery_support_contact"]?.state || "";
-
-    const kr = (v) => v.toFixed(0);
-    const dk = (v, d = 2) => v.toFixed(d).replace(".", ",");
-    const hm = (t) => `${pad(t.getHours())}:${pad(t.getMinutes())}`;
-    const plus15 = (t) => new Date(t.getTime() + 15 * 60 * 1000);
-    const range = (a, b) => (a.getMinutes() === 0 && b.getMinutes() === 0)
-      ? `${pad(a.getHours())}–${pad(b.getHours())}` : `${hm(a)}–${hm(b)}`;
+  render() {
+    const { rows, sum, ctx } = this.simulate();
+    const st = this.st("actual")?.state;
+    const soc = Number(this.st("soc")?.state) || 0;
+    const planState = this.st("plan")?.state;
+    const contact = this.st("contact")?.state || "";
+    const paused = Number(this.st("writes")?.state) >= 12;
     const avg = (rs) => rs.reduce((x, r) => x + r.price, 0) / rs.length;
-
-    // Upcoming charge block and the evening block where the battery is used (from the simulation).
     const charge = rows.filter((r) => r.state === "charge");
     const use = rows.filter((r) => r.state === "use" && r.t.getHours() >= 17 && r.t.getHours() < 21);
 
     let head;
-    if (st === "charge") head = "⚡ Lader batteriet fra elnettet";
-    else if (st === "hold") head = mode === "Automatisk" && new Date().getHours() < 17
-      ? "🔒 Gemmer strømmen til i aften" : "🔒 Gemmer strømmen til senere";
-    else head = soc > 11 ? "🏠 Batteriet dækker husets forbrug" : "🏠 Batteriet er tomt – huset bruger elnettet";
+    if (st === "charge") head = this.t("head_charge");
+    else if (st === "hold") head = this.t(ctx.mode === "auto" && new Date().getHours() < 17 ? "head_hold_tonight" : "head_hold");
+    else head = this.t(soc > this._config.min_soc + 1 ? "head_covering" : "head_empty");
 
     const lines = [];
-    if (mode !== "Automatisk") {
-      const until = mu && mu !== "unknown" ? hm(new Date(mu.replace(" ", "T"))) : null;
-      lines.push(`Manuel tilstand: <b>${mode}</b>`);
-      if (until) lines.push(`<span class="dim">Går tilbage til Automatisk kl. ${until}${mode === "Lad op nu" ? " eller når batteriet er fuldt" : ""}</span>`);
-    } else if (plan.ok === false || plan.ok === undefined) {
-      lines.push("Venter på elpriser …");
-    } else if (!plan.profitable) {
-      lines.push("I dag kan det ikke betale sig at lade fra elnettet – prisforskellen er for lille.");
+    if (ctx.mode !== "auto") {
+      lines.push(this.t("manual", { mode: this.t(`mode_${ctx.mode}`) }));
+      if (ctx.manualUntil && ctx.manualUntil > new Date()) {
+        const full = ctx.mode === "charge" ? this.t("manual_until_full") : "";
+        lines.push(`<span class="dim">${this.t("manual_until", { auto: this.t("mode_auto"), t: hm(ctx.manualUntil) })}${full}</span>`);
+      }
+    } else if (planState === "not_profitable") {
+      lines.push(this.t("not_profitable"));
+    } else if (planState !== "planned") {
+      lines.push(this.t("waiting"));
     } else {
       if (charge.length) {
-        lines.push(`Lader kl. ${range(charge[0].t, plus15(charge[charge.length - 1].t))}, når strømmen er billigst (${dk(avg(charge))} kr)`);
+        lines.push(this.t("plan_charge", { range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) }));
       }
       if (use.length) {
-        lines.push(`Bruger strømmen kl. ${range(use[0].t, plus15(use[use.length - 1].t))}, når den er dyrest (${dk(avg(use))} kr)`);
+        lines.push(this.t("plan_use", { range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) }));
       }
       const net = sum.useValue - sum.chargeCost;
-      if (sum.chargeKwh > 0.1 && net > 0) lines.push(`<span class="dim">Forventet besparelse ca. ${kr(net)} kr</span>`);
+      if (sum.chargeKwh > 0.1 && net > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(net, 0) })}</span>`);
     }
+    const who = contact ? this.t("paused_call", { name: contact }) : this.t("paused_setup");
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -280,15 +395,118 @@ class BatteryPlanText extends BatteryPlanCard {
       <ha-card>
         <div class="status">${head}</div>
         ${lines.map((l) => `<div class="line">${l}</div>`).join("")}
-        ${paused ? `<div class="warn">⚠️ Automatisk styring er sat på pause i dag – ${contact ? `ring til ${contact}` : "kontakt den, der har sat systemet op"}.</div>` : ""}
+        ${paused ? `<div class="warn">${this.t("paused", { who })}</div>` : ""}
       </ha-card>`;
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+class BatteryStatusCard extends BatteryBaseCard {
+  get watched() {
+    return ["soc", "charge_power", "discharge_power", "import_power", "export_power", "house_power", "pv_power", "price"];
+  }
+
+  render() {
+    const n = (k) => Number(this.st(k)?.state) || 0;
+    const chg = n("charge_power"), dis = n("discharge_power"), imp = n("import_power"), exp = n("export_power");
+    const battery = chg > 30 ? this.t("st_charging", { kw: this.kw(chg) })
+      : dis > 30 ? this.t("st_discharging", { kw: this.kw(dis) }) : this.t("st_idle");
+    const gridTxt = imp > 30 ? this.t("st_import", { kw: this.kw(imp) })
+      : exp > 30 ? this.t("st_export", { kw: this.kw(exp) }) : this.t("st_grid_none");
+    const parts = [
+      `🔋 <b>${Math.round(n("soc"))} %</b> · ${battery}`,
+      `🏠 ${this.t("st_house", { kw: this.kw(n("house_power")) })}`,
+      `🔌 ${gridTxt}`,
+      `☀️ ${Math.round(n("pv_power"))} W`,
+      `💰 ${this.t("st_price", { price: this.money(n("price")) })}`,
+    ];
+    this.shadowRoot.innerHTML = `
+      <style>
+        ha-card { padding: 10px 14px; }
+        .row { display: flex; flex-wrap: wrap; gap: 2px 0; align-items: baseline; }
+        .row span + span::before { content: "│"; margin: 0 8px; color: var(--divider-color); }
+      </style>
+      <ha-card><div class="row">${parts.map((p) => `<span>${p}</span>`).join("")}</div></ha-card>`;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+class BatteryModeCard extends BatteryBaseCard {
+  get watched() {
+    return ["mode"];
+  }
+
+  render() {
+    const current = this.st("mode")?.state || "auto";
+    this.shadowRoot.innerHTML = `
+      <style>
+        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; height: 100%; }
+        button {
+          font: inherit; color: var(--primary-text-color); background: var(--ha-card-background, var(--card-background-color));
+          border: 1px solid var(--divider-color); border-radius: var(--ha-card-border-radius, 12px);
+          padding: 10px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          gap: 6px; cursor: pointer; min-height: 84px; font-size: 1.05em; line-height: 1.2; text-align: center;
+        }
+        button.on { border: 2px solid var(--state-icon-active-color, #fdd835); }
+        ha-icon { --mdc-icon-size: 30px; color: var(--state-icon-color, #44739e); }
+        button.on ha-icon { color: var(--state-icon-active-color, #fdd835); }
+      </style>
+      <div class="grid">
+        ${MODES.map((m) => `<button data-mode="${m.code}" class="${m.code === current ? "on" : ""}">
+            <ha-icon icon="${m.icon}"></ha-icon><span>${this.t(`mode_${m.code}`)}</span></button>`).join("")}
+      </div>`;
+    this.shadowRoot.querySelectorAll("button").forEach((b) =>
+      b.addEventListener("click", () =>
+        this._hass.callService("input_select", "select_option", { entity_id: this._e.mode, option: b.dataset.mode })));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The whole first screen as one card: status line, plan graph, mode buttons + plan text.
+class BatteryPanelCard extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    const child = (tag, extra = {}) => {
+      const el = document.createElement(tag);
+      el.setConfig({ ...config, ...extra });
+      return el;
+    };
+    this._children = {
+      status: child("battery-status-card"),
+      graph: child("battery-plan-card", { compact: true, summary: false }),
+      modes: child("battery-mode-card"),
+      text: child("battery-plan-text"),
+    };
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this.shadowRoot.innerHTML = `
+      <style>
+        .panel { display: flex; flex-direction: column; gap: 8px; }
+        .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: stretch; }
+      </style>
+      <div class="panel"><div id="status"></div><div id="graph"></div><div class="bottom"><div id="modes"></div><div id="text"></div></div></div>`;
+    for (const [id, el] of Object.entries(this._children)) this.shadowRoot.getElementById(id).appendChild(el);
+  }
+
+  set hass(hass) {
+    for (const el of Object.values(this._children || {})) el.hass = hass;
+  }
+
+  getCardSize() {
+    return 8;
+  }
+}
+
+customElements.define("battery-plan-card", BatteryPlanCard);
 customElements.define("battery-plan-text", BatteryPlanText);
+customElements.define("battery-status-card", BatteryStatusCard);
+customElements.define("battery-mode-card", BatteryModeCard);
+customElements.define("battery-panel-card", BatteryPanelCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push(
-  { type: "battery-plan-card", name: "Battery plan card", description: "Price, battery plan and expected SOC" },
+  { type: "battery-panel-card", name: "Battery panel", description: "Status, plan graph, mode buttons and plan text" },
+  { type: "battery-plan-card", name: "Battery plan graph", description: "Price, battery plan and expected SOC" },
   { type: "battery-plan-text", name: "Battery plan text", description: "The battery plan in words" },
+  { type: "battery-status-card", name: "Battery status line", description: "Live battery, house, grid, PV and price" },
+  { type: "battery-mode-card", name: "Battery mode buttons", description: "Automatic / use / save / charge now" },
 );

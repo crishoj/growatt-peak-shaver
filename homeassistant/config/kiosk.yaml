@@ -1,91 +1,14 @@
-# Touchscreen dashboard (800x480, Danish). Built-in cards + our own battery-plan-card — no HACS.
-# First screen, top to bottom: status now -> plan graph (from now on) -> mode buttons + plan text.
+# Touchscreen dashboard (800x480). The first screen is one card from www/battery-plan-card.js;
+# its text follows `language` (da/en). The "Detaljer" tab is an example built from standard cards.
 title: Strøm
 views:
   - title: Nu
     path: nu
     type: panel
     cards:
-      - type: vertical-stack
-        cards:
-          - type: markdown
-            content: >-
-              {%- set soc = states('sensor.growatt_battery_soc') | int(0) -%}
-              {%- set chg = states('sensor.growatt_battery_charge_power') | float(0) -%}
-              {%- set dis = states('sensor.growatt_battery_discharge_power') | float(0) -%}
-              {%- set imp = states('sensor.growatt_grid_import_power') | float(0) -%}
-              {%- set exp = states('sensor.growatt_grid_export_power') | float(0) -%}
-              🔋 **{{ soc }} %**
-              {%- if chg > 30 %} · batteriet lader {{ ('%.1f' | format(chg / 1000)) | replace('.', ',') }} kW
-              {%- elif dis > 30 %} · batteriet aflader {{ ('%.1f' | format(dis / 1000)) | replace('.', ',') }} kW
-              {%- else %} · batteriet hviler{%- endif %}
-              &nbsp;&nbsp;│&nbsp;&nbsp;🏠 huset bruger {{ ('%.1f' | format(states('sensor.growatt_house_consumption') | float(0) / 1000)) | replace('.', ',') }} kW
-              &nbsp;&nbsp;│&nbsp;&nbsp;🔌
-              {%- if imp > 30 %} trækker {{ ('%.1f' | format(imp / 1000)) | replace('.', ',') }} kW fra elnettet
-              {%- elif exp > 30 %} sender {{ ('%.1f' | format(exp / 1000)) | replace('.', ',') }} kW til elnettet
-              {%- else %} intet fra elnettet{%- endif %}
-              &nbsp;&nbsp;│&nbsp;&nbsp;☀️ {{ states('sensor.growatt_pv_power') | int(0) }} W
-              &nbsp;&nbsp;│&nbsp;&nbsp;💰 elpris {{ ('%.2f' | format(states('sensor.electricity_price') | float(0))) | replace('.', ',') }} kr
-          - type: custom:battery-plan-card
-            hours: 24
-            compact: true
-            summary: false
-          - type: horizontal-stack
-            cards:
-              - type: grid
-                columns: 4
-                square: false
-                cards:
-                  - type: button
-                    entity: binary_sensor.battery_mode_normal
-                    name: Brug batteriet
-                    icon: mdi:home-battery-outline
-                    show_state: false
-                    icon_height: 30px
-                    state_color: true
-                    tap_action:
-                      action: perform-action
-                      perform_action: input_select.select_option
-                      target: {entity_id: input_select.battery_mode}
-                      data: {option: Brug batteriet}
-                  - type: button
-                    entity: binary_sensor.battery_mode_hold
-                    name: Gem strømmen
-                    icon: mdi:battery-lock
-                    show_state: false
-                    icon_height: 30px
-                    state_color: true
-                    tap_action:
-                      action: perform-action
-                      perform_action: input_select.select_option
-                      target: {entity_id: input_select.battery_mode}
-                      data: {option: Gem strømmen}
-                  - type: button
-                    entity: binary_sensor.battery_mode_charge
-                    name: Lad op nu
-                    icon: mdi:battery-charging-high
-                    show_state: false
-                    icon_height: 30px
-                    state_color: true
-                    tap_action:
-                      action: perform-action
-                      perform_action: input_select.select_option
-                      target: {entity_id: input_select.battery_mode}
-                      data: {option: Lad op nu}
-                  - type: button
-                    entity: binary_sensor.battery_mode_auto
-                    name: Automatisk
-                    icon: mdi:robot-happy-outline
-                    show_state: false
-                    icon_height: 30px
-                    state_color: true
-                    tap_action:
-                      action: perform-action
-                      perform_action: input_select.select_option
-                      target: {entity_id: input_select.battery_mode}
-                      data: {option: Automatisk}
-              - type: custom:battery-plan-text
-                hours: 24
+      - type: custom:battery-panel-card
+        language: da
+        hours: 24
 
   - title: Detaljer
     path: detaljer
@@ -171,7 +94,7 @@ views:
               {%- set q = (state_attr('sensor.electricity_price', 'prices') or []) | selectattr('start', '>=', nowh) | list -%}
               {%- set cs = state_attr('sensor.battery_plan', 'charge_start') or '' -%}
               {%- set ce = state_attr('sensor.battery_plan', 'charge_end') or '' -%}
-              {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'Automatisk') -%}
+              {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'auto') -%}
               {%- set ns = namespace(rows=[]) -%}
               {%- for i in range(0, q | count, 4) -%}
                 {%- set chunk = q[i:i+4] -%}
