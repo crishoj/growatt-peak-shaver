@@ -51,7 +51,8 @@ input_datetime:
 template:
   # ---------- The plans: one per coming 17-21 peak with known prices; recomputed every 15 min ----------
   # Each plan covers the period from the end of the previous peak (or now) up to its own peak:
-  #   - charge in the cheapest contiguous block inside the inverter's Battery First window, if that pays
+  #   - charge in the cheapest contiguous block inside the inverter's Battery First window, if that pays;
+  #     the block is sized to what the battery is missing now (none if it's already full, e.g. after the night charge)
   #   - hold the charge whenever the price is below hold_below (with hysteresis, see the desired state)
   # plans[0] is the plan in force now; later plans are previews (the dashboard draws them all).
   - trigger:
@@ -66,7 +67,9 @@ template:
       - variables:
           plans: >-
             {% set cap = 6.5 %}{% set pw = 4.0 %}{% set eff = 0.85 %}{% set margin = 0.15 %}
-            {% set n = ((0.9 * cap / pw * 4) | round(0, 'ceil') | int) + 1 %}
+            {% set min_soc = 10 %}{% set min_need = 1.0 %}
+            {# unknown SOC -> assume empty, i.e. plan a full charge as before #}
+            {% set soc = states('sensor.growatt_battery_soc') | float(min_soc) %}
             {% set q = state_attr('sensor.electricity_price', 'prices') or [] %}
             {% set nowk = now().strftime('%Y-%m-%dT%H:') ~ '%02d' | format(now().minute // 15 * 15) ~ ':00' %}
             {# hold/charge only act inside the inverter's Battery First window (minutes since midnight) #}
@@ -84,14 +87,19 @@ template:
                 {% set prev_end = (strptime(d, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d') ~ 'T21:00:00' %}
                 {% set wfrom = [nowk, prev_end] | max %}
                 {% set pavg = (peak | sum) / 16 %}
+                {# only the plan running now knows its starting charge; later plans start from an emptied battery #}
+                {% set start_soc = soc if wfrom == nowk else min_soc %}
+                {% set need = cap * ([100 - start_soc, 0] | max) / 100 %}
+                {% set n = ((need / pw * 4) | round(0, 'ceil') | int) + 1 %}
                 {% set plan = {'peak_day': d, 'window_start': wfrom, 'peak_start': ps, 'peak_price': pavg | round(2),
-                               'hold_below': (pavg - margin) | round(2), 'profitable': false} %}
+                               'hold_below': (pavg - margin) | round(2), 'profitable': false,
+                               'full': need < min_need} %}
                 {# #1: once a charge window has started, keep it — re-planning would slide it along with the clock #}
                 {% set kept = prev | selectattr('peak_day', 'eq', d) | selectattr('profitable') | list %}
                 {% if kept and kept[0].charge_start <= nowk < kept[0].charge_end %}
                   {% set plan = dict(plan, profitable=true, charge_start=kept[0].charge_start, charge_end=kept[0].charge_end,
                                      charge_price=kept[0].charge_price, saving=kept[0].saving) %}
-                {% else %}
+                {% elif need >= min_need %}
                   {% set nc = namespace(c=[], best=none, i=none) %}
                   {% for p in q if wfrom <= p.start < ps %}
                     {% set m = (p.start[11:13] | int) * 60 + (p.start[14:16] | int) %}
@@ -109,7 +117,7 @@ template:
                     {% set ce = (strptime(nc.c[nc.i + n - 1].start, '%Y-%m-%dT%H:%M:%S') + timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S') %}
                     {% set gain = eff * pavg - nc.best %}
                     {% set plan = dict(plan, profitable=gain > margin, charge_start=nc.c[nc.i].start, charge_end=ce,
-                                       charge_price=nc.best | round(2), saving=(gain * 0.9 * cap) | round(0) | int) %}
+                                       charge_price=nc.best | round(2), saving=(gain * need) | round(0) | int) %}
                   {% endif %}
                 {% endif %}
                 {% set out.plans = out.plans + [plan] %}
@@ -131,6 +139,7 @@ template:
           # the plan in force now (flattened for templates) …
           ok: "{{ current != {} }}"
           profitable: "{{ current.get('profitable', false) }}"
+          full: "{{ current.get('full', false) }}"
           charge_start: "{{ current.get('charge_start') }}"
           charge_end: "{{ current.get('charge_end') }}"
           peak_start: "{{ current.get('peak_start') }}"
