@@ -64,6 +64,7 @@ const STRINGS = {
     manual_until: "Går tilbage til {auto} kl. {t}", manual_until_full: " eller når batteriet er fuldt",
     waiting: "Venter på elpriser …",
     not_profitable: "Ingen opladning fra elnettet planlagt – prisforskellen er for lille.",
+    already_full: "Batteriet er fuldt – ingen opladning nødvendig.",
     day_tonight: "i nat ", day_tomorrow: "i morgen ", day_today: "",
     plan_charge: "Lader {day}{range}, når strømmen er billigst ({price})",
     plan_use: "Bruger strømmen {day}{range}, når den er dyrest ({price})",
@@ -92,6 +93,7 @@ const STRINGS = {
     manual_until: "Returns to {auto} at {t}", manual_until_full: " or when the battery is full",
     waiting: "Waiting for prices …",
     not_profitable: "No charging from the grid planned – the price difference is too small.",
+    already_full: "The battery is full – no charging needed.",
     day_tonight: "tonight ", day_tomorrow: "tomorrow ", day_today: "",
     plan_charge: "Charging {day}{range}, when power is cheapest ({price})",
     plan_use: "Using it {day}{range}, when power is most expensive ({price})",
@@ -410,7 +412,7 @@ class BatteryPlanText extends BatteryBaseCard {
       if (use.length) items.push([use[0].t, this.t("plan_use", { day: dayWord(use[0].t), range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) })]);
       if (charge.length) items.push([charge[0].t, this.t("plan_charge", { day: dayWord(charge[0].t), range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) })]);
       items.sort((a, b) => a[0] - b[0]).forEach(([, l]) => lines.push(l));
-      if (!charge.length) lines.push(this.t("not_profitable"));
+      if (!charge.length) lines.push(this.t(ctx.plan.full ? "already_full" : "not_profitable"));
       // saving of the cycle with the charge: its cost vs the value of the energy at the following peak
       const delta = (r) => (((rows[rows.indexOf(r) + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
       const cost = charge.reduce((x, r) => x + Math.max(0, delta(r)) * r.price, 0);
