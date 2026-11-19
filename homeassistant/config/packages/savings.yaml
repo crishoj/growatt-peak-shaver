@@ -8,7 +8,8 @@
 # Approximation: solar charging is counted as free (in winter it is ~0) and the house is assumed to
 # have bought every kWh of house load the battery covered at the current price.
 # History before these sensors existed was back-filled once with tools/backfill_savings.py. Daily figures for the dashboard come
-# from long-term statistics of the cumulative sensors below (statistics-graph, period: day).
+# from long-term statistics of the cumulative sensors below (statistics-graph, period: day); the saving chart
+# uses battery_saving_closed_days so the unfinished day isn't shown.
 
 template:
   - sensor:
@@ -48,6 +49,22 @@ template:
         state: >-
           {{ (states('sensor.battery_discharge_value_total') | float(0)
               - states('sensor.battery_grid_charge_cost_total') | float(0)) | round(2) }}
+
+  # The saving total as of the end of each finished day, for the "per day" bar chart. A day's charge is paid
+  # at night and earned back at the evening peak, so the live total shows today as negative until the
+  # evening; this one only moves at 23:59:30, so today's bar stays empty until the day is done.
+  # Its statistics before 2026-11-19 were copied from sensor.battery_saving_total (one-off, HA stopped).
+  - trigger:
+      - trigger: time
+        at: "23:59:30"
+    sensor:
+      - name: Battery saving closed days
+        unique_id: battery_saving_closed_days
+        unit_of_measurement: DKK
+        device_class: monetary
+        state_class: total
+        state: >-
+          {{ states('sensor.battery_saving_total') if has_value('sensor.battery_saving_total') else this.state }}
 
 sensor:
   - platform: integration
