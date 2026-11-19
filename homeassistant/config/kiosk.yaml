@@ -70,7 +70,7 @@ views:
           - type: statistics-graph
             title: Sparet pr. dag (kr)
             entities:
-              - entity: sensor.battery_saving_total
+              - entity: sensor.battery_saving_closed_days
                 name: Sparet
             stat_types: [change]
             period: day
