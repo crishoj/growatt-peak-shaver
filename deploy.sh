@@ -30,6 +30,10 @@ FILES=(
   "tools/write_test.sh:growatt-peak-shaver/tools/write_test.sh"
   "tools/screenshot.sh:growatt-peak-shaver/tools/screenshot.sh"
   "pi/networkmanager/wifi-powersave-off.conf:growatt-peak-shaver/pi/networkmanager/wifi-powersave-off.conf"
+  "pi/journald/persistent.conf:growatt-peak-shaver/pi/journald/persistent.conf"
+  "pi/bin/net-watchdog.sh:growatt-peak-shaver/pi/bin/net-watchdog.sh"
+  "pi/systemd/net-watchdog.service:growatt-peak-shaver/pi/systemd/net-watchdog.service"
+  "pi/systemd/net-watchdog.timer:growatt-peak-shaver/pi/systemd/net-watchdog.timer"
 )
 REQUIRED_SECRETS=(growatt_serial_port kiosk_user_id support_contact)
 
@@ -58,7 +62,15 @@ ssh "$HOST" "tar -cf /tmp/$BACKUP --ignore-failed-read $DSTS 2>/dev/null; echo b
 tar -C "$STAGE" -cf - . | ssh "$HOST" "sudo tar -C ~ --no-same-owner -xf - && sudo chown -R \$USER: bin .config growatt-peak-shaver && chmod +x bin/kiosk.sh growatt-peak-shaver/tools/*.sh"
 
 # System files (need root, live outside the home directory)
-ssh "$HOST" "sudo install -m 644 growatt-peak-shaver/pi/networkmanager/wifi-powersave-off.conf /etc/NetworkManager/conf.d/"
+ssh "$HOST" 'cd growatt-peak-shaver/pi &&
+  sudo install -m 644 networkmanager/wifi-powersave-off.conf /etc/NetworkManager/conf.d/ &&
+  if ! cmp -s journald/persistent.conf /etc/systemd/journald.conf.d/50-persistent.conf; then
+    sudo install -D -m 644 journald/persistent.conf /etc/systemd/journald.conf.d/50-persistent.conf &&
+    sudo systemctl restart systemd-journald && echo "journal: now persistent"
+  fi &&
+  sudo install -m 755 bin/net-watchdog.sh /usr/local/bin/ &&
+  sudo install -m 644 systemd/net-watchdog.service systemd/net-watchdog.timer /etc/systemd/system/ &&
+  sudo systemctl daemon-reload && sudo systemctl enable --now net-watchdog.timer >/dev/null 2>&1'
 
 echo "== Validating Home Assistant config"
 if ! ssh "$HOST" "sudo docker exec homeassistant hass --script check_config -c /config > /tmp/check.log 2>&1 && ! grep -qiE 'invalid config|failed config' /tmp/check.log"; then

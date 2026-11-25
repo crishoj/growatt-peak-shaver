@@ -18,7 +18,7 @@ battery when power is cheap — good for the bill, and a small contribution to b
 | `homeassistant/config/packages/` | Modbus sensors, prices + tariffs, battery planner/control, peak-shaving tracker |
 | `homeassistant/config/www/battery-plan-card.js` | Dashboard cards: plan graph and plan text |
 | `homeassistant/config/kiosk.yaml` | Touchscreen dashboard |
-| `pi/` | Kiosk browser launcher, labwc + kanshi config |
+| `pi/` | Kiosk browser launcher, labwc + kanshi config, WiFi watchdog, persistent journal |
 | `tools/` | `hastate.py` (inspect HA state), `write_test.sh` (controlled inverter write test) |
 | `deploy.sh` | Copy to the Pi, validate, restart, verify |
 
