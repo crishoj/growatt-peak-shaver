@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart WiFi, then reboot, when the gateway stays unreachable
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/net-watchdog.sh
