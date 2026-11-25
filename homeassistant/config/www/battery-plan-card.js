@@ -75,8 +75,8 @@ const STRINGS = {
     paused: "⚠️ Automatisk styring er sat på pause i dag – {who}.",
     paused_call: "ring til {name}", paused_setup: "kontakt den, der har sat systemet op",
     st_idle: "batteriet hviler", st_charging: "batteriet lader {kw}", st_discharging: "batteriet aflader {kw}",
-    st_house: "huset bruger {kw}", st_import: "trækker {kw} fra elnettet", st_export: "sender {kw} til elnettet",
-    st_grid_none: "intet fra elnettet", st_price: "elpris {price}",
+    st_house: "huset bruger {kw}", st_import: "køber {kw}", st_export: "sælger {kw}",
+    st_grid_none: "intet fra nettet", st_price: "elpris {price}",
   },
   en: {
     mode_auto: "Automatic", mode_normal: "Use battery", mode_hold: "Save power", mode_charge: "Charge now",
@@ -104,8 +104,8 @@ const STRINGS = {
     paused: "⚠️ Automatic control is paused for today – {who}.",
     paused_call: "call {name}", paused_setup: "contact whoever set this up",
     st_idle: "battery idle", st_charging: "battery charging {kw}", st_discharging: "battery discharging {kw}",
-    st_house: "house uses {kw}", st_import: "drawing {kw} from the grid", st_export: "exporting {kw} to the grid",
-    st_grid_none: "nothing from the grid", st_price: "price {price}",
+    st_house: "house uses {kw}", st_import: "buying {kw}", st_export: "selling {kw}",
+    st_grid_none: "grid idle", st_price: "price {price}",
   },
 };
 
