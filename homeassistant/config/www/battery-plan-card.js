@@ -125,6 +125,8 @@ const COLORS = {
   now: "#1e88e5",
 };
 
+// Below this width (px) the cards switch to a one-column phone layout; the 800-px touchscreen stays above it.
+const NARROW = 600;
 const QUARTER_H = 0.25;
 const pad = (n) => String(n).padStart(2, "0");
 const key = (d) =>
@@ -274,10 +276,28 @@ class BatteryPlanCard extends BatteryBaseCard {
     return [...super.watched, "window_start", "window_end"];
   }
 
+  // Phones: draw at the card's real width so the text stays readable, instead of shrinking the 760-wide drawing.
+  connectedCallback() {
+    this.style.display = "block"; // a custom element is inline by default, and an inline box reports no width
+    this._ro ??= new ResizeObserver(([e]) => {
+      const w = Math.round(e.contentRect.width);
+      const W = w > 0 && w < NARROW ? Math.max(w - 16, 280) : 760;
+      if (W === this._W) return;
+      this._W = W;
+      if (this._hass) this.render();
+    });
+    this._ro.observe(this);
+  }
+
+  disconnectedCallback() {
+    this._ro?.disconnect();
+  }
+
   render() {
     const { rows, sum } = this.simulate();
     const compact = this._config.compact;
-    const W = 760, H = compact ? 150 : 230, L = 36, R = 34, T = 16, B = compact ? 22 : 34;
+    const W = this._W || 760, narrow = W < 760;
+    const H = narrow ? 190 : compact ? 150 : 230, L = 36, R = 34, T = 16, B = compact ? 22 : 34;
     const pw = W - L - R, ph = H - T - B;
     if (!rows.length) {
       this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">${this.t("no_prices")}</div></ha-card>`;
@@ -285,6 +305,7 @@ class BatteryPlanCard extends BatteryBaseCard {
     }
     const maxP = Math.max(...rows.map((r) => r.price)) * 1.08;
     const bw = pw / rows.length;
+    const hourStep = narrow && 12 * bw < 36 ? 6 : 3; // hour labels every 3 h, or 6 h when they would crowd
     const x = (i) => L + i * bw;
     const yP = (p) => T + ph - (p / maxP) * ph;
     const yS = (s) => T + ph - (s / 100) * ph;
@@ -293,7 +314,7 @@ class BatteryPlanCard extends BatteryBaseCard {
     rows.forEach((r, i) => {
       const y = yP(r.price);
       bars += `<rect x="${x(i) + 0.4}" y="${y}" width="${Math.max(bw - 0.8, 0.5)}" height="${T + ph - y}" fill="${COLORS[r.state]}"/>`;
-      if (r.t.getMinutes() === 0 && r.t.getHours() % 3 === 0) {
+      if (r.t.getMinutes() === 0 && r.t.getHours() % hourStep === 0) {
         labels += `<text x="${x(i)}" y="${H - B + 16}" class="ax" text-anchor="middle">${pad(r.t.getHours())}</text>`;
         grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${T + ph}" class="grid"/>`;
       }
@@ -459,9 +480,15 @@ class BatteryStatusCard extends BatteryBaseCard {
     ];
     this.shadowRoot.innerHTML = `
       <style>
+        :host { display: block; container-type: inline-size; }
         ha-card { padding: 10px 14px; }
         .row { display: flex; flex-wrap: wrap; gap: 2px 0; align-items: baseline; }
         .row span + span::before { content: "│"; margin: 0 8px; color: var(--divider-color); }
+        @container (max-width: ${NARROW}px) {
+          .row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+          .row span:first-child { grid-column: 1 / -1; }
+          .row span + span::before { content: none; }
+        }
       </style>
       <ha-card><div class="row">${parts.map((p) => `<span>${p}</span>`).join("")}</div></ha-card>`;
   }
@@ -477,7 +504,8 @@ class BatteryModeCard extends BatteryBaseCard {
     const current = this.st("mode")?.state || "auto";
     this.shadowRoot.innerHTML = `
       <style>
-        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; height: 100%; }
+        /* --battery-mode-columns: set by the panel's phone layout (on the touchscreen this card is narrow too) */
+        .grid { display: grid; grid-template-columns: repeat(var(--battery-mode-columns, 4), 1fr); gap: 8px; height: 100%; }
         button {
           font: inherit; color: var(--primary-text-color); background: var(--ha-card-background, var(--card-background-color));
           border: 1px solid var(--divider-color); border-radius: var(--ha-card-border-radius, 12px);
@@ -517,8 +545,15 @@ class BatteryPanelCard extends HTMLElement {
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>
+        :host { display: block; container-type: inline-size; }
         .panel { display: flex; flex-direction: column; gap: 8px; }
         .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: stretch; }
+        /* Phones: one column, and what is happening (the plan text) before the graph */
+        @container (max-width: ${NARROW}px) {
+          .bottom { display: contents; }
+          #modes { --battery-mode-columns: 2; }
+          #status { order: 1; } #text { order: 2; } #graph { order: 3; } #modes { order: 4; }
+        }
       </style>
       <div class="panel"><div id="status"></div><div id="graph"></div><div class="bottom"><div id="modes"></div><div id="text"></div></div></div>`;
     for (const [id, el] of Object.entries(this._children)) this.shadowRoot.getElementById(id).appendChild(el);
