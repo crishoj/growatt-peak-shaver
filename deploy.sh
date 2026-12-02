@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Deploy this repo to the Pi running Home Assistant (Docker) + the touchscreen kiosk.
 #
-#   ./deploy.sh [host]          default host: growatt-pi
-#   NO_RESTART=1 ./deploy.sh    copy + check only
+#   ./deploy.sh [host]             default host: growatt-pi (restarts HA only when backend files changed)
+#   NO_RESTART=1 ./deploy.sh       copy + check only
+#   FORCE_RESTART=1 ./deploy.sh    always restart HA even for frontend/tool-only changes
 #
 # Copies an explicit file list (never deletes anything on the Pi: .storage/, secrets.yaml, the database
-# and UI-managed files stay untouched), validates the HA config, rolls back on failure, restarts HA,
+# and UI-managed files stay untouched), validates the HA config, rolls back on failure, restarts HA only
+# when needed (card-only changes reload Lovelace resources via optional `ha_token` in secrets.yaml),
 # reloads the kiosk browser and prints the key states.
 set -euo pipefail
 HOST=${1:-growatt-pi}
@@ -55,6 +57,37 @@ for f in "${FILES[@]}"; do
 done
 sed -i '' "s#battery-plan-card.js?v=dev#battery-plan-card.js?v=$CARD_HASH#" "$STAGE/homeassistant/config/configuration.yaml"
 
+# Classify what actually changed on the Pi so frontend/tool-only deploys can skip restarting HA.
+HASH_PY='import hashlib, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+def digest(rels, norm_cfg=False):
+    h = hashlib.sha256()
+    for rel in rels:
+        p = root / rel
+        b = p.read_bytes() if p.exists() else b""
+        if norm_cfg and rel.endswith("configuration.yaml"):
+            b = re.sub(rb"battery-plan-card\.js\?v=[0-9a-zA-Z]+", b"battery-plan-card.js?v=dev", b)
+        h.update(rel.encode() + b"\0" + b + b"\0")
+    return h.hexdigest()[:16]
+backend = digest([
+    "homeassistant/compose.yaml",
+    "homeassistant/config/configuration.yaml",
+    "homeassistant/config/packages/growatt.yaml",
+    "homeassistant/config/packages/prices.yaml",
+    "homeassistant/config/packages/battery_control.yaml",
+    "homeassistant/config/packages/peak_shaving.yaml",
+    "homeassistant/config/packages/savings.yaml",
+], norm_cfg=True)
+card = digest(["homeassistant/config/www/battery-plan-card.js", "homeassistant/config/configuration.yaml"])
+kiosk = digest(["homeassistant/config/kiosk.yaml"])
+print(backend, card, kiosk)'
+
+read -r LOCAL_BACKEND LOCAL_CARD LOCAL_KIOSK <<< "$(python3 -c "$HASH_PY" "$STAGE")"
+read -r REMOTE_BACKEND REMOTE_CARD REMOTE_KIOSK <<< "$(printf '%s\n' "$HASH_PY" | ssh "$HOST" 'sudo python3 - "$HOME"')"
+BACKEND_CHANGED=0; [ "$LOCAL_BACKEND" != "$REMOTE_BACKEND" ] && BACKEND_CHANGED=1
+CARD_CHANGED=0;    [ "$LOCAL_CARD" != "$REMOTE_CARD" ]       && CARD_CHANGED=1
+KIOSK_CHANGED=0;   [ "$LOCAL_KIOSK" != "$REMOTE_KIOSK" ]     && KIOSK_CHANGED=1
+
 echo "== Backing up current files and copying"
 BACKUP="deploy-backup-$(date +%Y%m%d-%H%M%S).tar"
 DSTS=$(printf '%s\n' "${FILES[@]}" | cut -d: -f2 | tr '\n' ' ')
@@ -80,10 +113,34 @@ echo "config ok"
 
 [ "${NO_RESTART:-}" = 1 ] && { echo "NO_RESTART=1 — done"; exit 0; }
 
-echo "== Restarting Home Assistant and the kiosk browser"
-ssh "$HOST" 'cd homeassistant && sudo docker-compose up -d >/dev/null 2>&1; sudo docker restart homeassistant >/dev/null
-  for i in $(seq 1 60); do sleep 3; curl -sf -o /dev/null http://localhost:8123/manifest.json && break; done
-  sleep 30; pkill -x chromium || true'
+RESTART_HA=0
+RELOAD_KIOSK=0
+if [ "${FORCE_RESTART:-}" = 1 ] || [ "$BACKEND_CHANGED" = 1 ]; then
+  RESTART_HA=1
+elif [ "$CARD_CHANGED" = 1 ]; then
+  if ssh "$HOST" 'TOKEN=$(sudo awk -F": *" "/^ha_token:/{gsub(/[\"\x27 ]/, \"\", \$2); print \$2}" homeassistant/config/secrets.yaml)
+    [ -n "$TOKEN" ] && curl -sf -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8123/api/services/lovelace/reload_resources >/dev/null'; then
+    echo "== Reloaded Lovelace resources (no HA restart)"
+    RELOAD_KIOSK=1
+  else
+    echo "== Card changed and no valid ha_token in secrets.yaml — restarting HA"
+    RESTART_HA=1
+  fi
+elif [ "$KIOSK_CHANGED" = 1 ]; then
+  RELOAD_KIOSK=1
+fi
+
+if [ "$RESTART_HA" = 1 ]; then
+  echo "== Restarting Home Assistant and the kiosk browser"
+  ssh "$HOST" 'cd homeassistant && sudo docker-compose up -d >/dev/null 2>&1; sudo docker restart homeassistant >/dev/null
+    for i in $(seq 1 60); do sleep 3; curl -sf -o /dev/null http://localhost:8123/manifest.json && break; done
+    sleep 30; pkill -x chromium || true'
+elif [ "$RELOAD_KIOSK" = 1 ]; then
+  echo "== Reloading the kiosk browser (no HA restart)"
+  ssh "$HOST" 'pkill -x chromium || true'
+else
+  echo "== No HA or dashboard files changed — skipped restart"
+fi
 
 echo "== Key states"
 ssh "$HOST" 'sudo docker cp growatt-peak-shaver/tools/hastate.py homeassistant:/tmp/hastate.py >/dev/null &&

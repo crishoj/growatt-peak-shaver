@@ -34,8 +34,8 @@ Four tabs in `kiosk.yaml` (each fits 800×480 without scrolling):
 
 ## Adapting to your setup
 
-1. **Secrets:** Copy `homeassistant/config/secrets.yaml.example` to `~/homeassistant/config/secrets.yaml` on the Pi and fill in `growatt_serial_port`, `kiosk_user_id`, and `support_contact`.
-2. **Prices & tariffs:** `homeassistant/config/packages/prices.yaml` fetches 15-min day-ahead prices from Energinet's open API (`DK1`) and adds N1 winter/summer network tariffs, Energinet fees, `elafgift`, and 25% VAT. Update the price area and tariff table for your region/grid company.
+1. **Secrets:** Copy `homeassistant/config/secrets.yaml.example` to `~/homeassistant/config/secrets.yaml` on the Pi and fill in `growatt_serial_port`, `kiosk_user_id`, and `support_contact` (optionally add `ha_token` to let `deploy.sh` reload card JS changes without restarting HA).
+2. **Prices & tariffs:** `homeassistant/config/packages/prices.yaml` fetches 15-min day-ahead prices (`DayAheadPrices`) and hourly grid/system tariffs + `elafgift` (`DatahubPricelist`) from Energinet's open API, then adds 25% VAT. Update the price area (`DK1`), grid operator GLN (`5790001089030`), and tariff code (`CD`) for your region/grid company.
 3. **Battery sizing:** Adjust `cap` (`6.5` kWh usable), `pw` (`4.0` kW charge), `house_kw` (`2.0` kW), and `eff` (`0.85`) in `battery_control.yaml` and the matching `DEFAULTS` in `battery-plan-card.js`.
 4. **Hardware:** Tested with a Growatt SPH 10000TL3 BH-UP, 3× ARK 2.5H-A1, a USB-to-RS485 (FTDI) adapter on port `485-3`, and a Raspberry Pi running Home Assistant in Docker (touchscreen optional).
 5. **Deploy:** `./deploy.sh [host]` copies the tracked files, validates the HA config (rolling back on error), restarts HA, reloads the kiosk browser, and prints live states.
