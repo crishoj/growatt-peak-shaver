@@ -1,13 +1,13 @@
-# Electricity prices for price area DK1 with grid company N1 (adjust area and tariffs for your location).
+# Electricity prices for price area DK1 with grid company N1 (adjust area, GLN and tariff code for your location).
 # Spot: Energinet open API (DayAheadPrices, 15-min, DKK/MWh), polled every 30 min (API is rate-limited).
-# The last good response is cached in sensor.spot_prices_cache, which survives restarts, so a failed fetch,
-# a rate-limit reply (HTTP 429 with a JSON error body) or a network drop never leaves the planner without prices.
-# Total price = (spot + N1 tariff + Energinet tariffs + elafgift + supplier markup) * 1.25 VAT.
-#
-# ⚠ Tariffs are hardcoded below. Update when they change:
-#   - 1 January (new yearly prices from N1/Energinet, elafgift)
-#   - N1 season switch: summer Apr–Sep, winter Oct–Mar (handled automatically by month)
-#   Sources: N1 tariff page, Energinet tarifkatalog. Keep in sync with the Growatt portal "Rate Setting".
+# Tariffs: Energinet open API (DatahubPricelist, hourly DKK/kWh ex VAT), polled once daily:
+#   - GLN 5790001089030, ChargeTypeCode "CD"     -> N1 A/S Nettarif C (winter/summer time-of-use)
+#   - GLN 5790000432752, ChargeTypeCode "40000"  -> Energinet transmissionsnettarif
+#   - GLN 5790000432752, ChargeTypeCode "41000"  -> Energinet systemtarif
+#   - GLN 5790000432752, ChargeTypeCode "EA-001" -> Elafgift
+# Both responses are cached in trigger-based template sensors that survive restarts, so failed fetches,
+# HTTP 429 rate limits, or network drops never leave the planner without prices or tariffs.
+# Total price = (spot + grid tariff + Energinet tariffs + elafgift + supplier markup) * 1.25 VAT.
 
 rest:
   - resource: >-
@@ -17,6 +17,17 @@ rest:
     sensor:
       - name: Spot price raw
         unique_id: spot_price_raw_dk1
+        value_template: "{{ value_json.records | count }}"
+        json_attributes:
+          - records
+
+  - resource: >-
+      https://api.energidataservice.dk/dataset/DatahubPricelist?filter=%7B%22GLN_Number%22:%5B%225790001089030%22,%225790000432752%22%5D,%22ChargeType%22:%5B%22D03%22%5D,%22ChargeTypeCode%22:%5B%22CD%22,%2240000%22,%2241000%22,%22EA-001%22%5D%7D&sort=ValidFrom%20desc&limit=30&columns=ChargeTypeCode,ValidFrom,ValidTo,Price1,Price2,Price3,Price4,Price5,Price6,Price7,Price8,Price9,Price10,Price11,Price12,Price13,Price14,Price15,Price16,Price17,Price18,Price19,Price20,Price21,Price22,Price23,Price24
+    scan_interval: 86400
+    timeout: 30
+    sensor:
+      - name: Grid tariffs raw
+        unique_id: grid_tariffs_raw_n1
         value_template: "{{ value_json.records | count }}"
         json_attributes:
           - records
@@ -44,6 +55,37 @@ template:
           records: "{{ state_attr('sensor.spot_price_raw', 'records') }}"
           fetched_at: "{{ now().isoformat() }}"
 
+  # Cache of active & upcoming tariff records (N1 Nettarif C + Energinet + elafgift), restored across restarts.
+  - trigger:
+      - trigger: state
+        entity_id: sensor.grid_tariffs_raw
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/15"
+    condition:
+      - "{{ (state_attr('sensor.grid_tariffs_raw', 'records') or []) | count >= 4 }}"
+    sensor:
+      - name: Grid tariffs cache
+        unique_id: grid_tariffs_cache_n1
+        icon: mdi:database-clock
+        state: >-
+          {% set today = now().strftime('%Y-%m-%dT00:00:00') %}
+          {% set ns = namespace(n=0) %}
+          {% for r in state_attr('sensor.grid_tariffs_raw', 'records') or [] %}
+            {% if r.ValidTo is none or r.ValidTo >= today %}{% set ns.n = ns.n + 1 %}{% endif %}
+          {% endfor %}
+          {{ ns.n }}
+        attributes:
+          records: >-
+            {% set today = now().strftime('%Y-%m-%dT00:00:00') %}
+            {% set ns = namespace(out=[]) %}
+            {% for r in state_attr('sensor.grid_tariffs_raw', 'records') or [] %}
+              {% if r.ValidTo is none or r.ValidTo >= today %}{% set ns.out = ns.out + [r] %}{% endif %}
+            {% endfor %}
+            {{ ns.out }}
+          fetched_at: "{{ now().isoformat() }}"
+
   - sensor:
       - name: Electricity price
         unique_id: electricity_price_total
@@ -52,20 +94,52 @@ template:
         # Per-quarter list for today+tomorrow: [{start, spot, total}], used by the dashboard.
         attributes:
           prices: >-
-            {% set energinet = 0.115 %}
-            {% set elafgift = 0.008 %}
             {% set markup = 0.0 %}
             {% set vat = 1.25 %}
+            {% set trecs = state_attr('sensor.grid_tariffs_cache', 'records') or [] %}
+            {% set spot_recs = state_attr('sensor.spot_prices_cache', 'records') or [] %}
+            {# Match active DatahubPricelist records once per day (records are sorted ValidFrom desc). #}
+            {% set td = namespace(by_day={}) %}
+            {% for r in spot_recs %}
+              {% set d = r.TimeDK[:10] %}
+              {% if d not in td.by_day %}
+                {% set dts = d ~ 'T00:00:00' %}
+                {% set m = namespace(codes={}) %}
+                {% for tr in trecs %}
+                  {% set vf = tr.ValidFrom or '' %}
+                  {% set vt = tr.ValidTo %}
+                  {% set code = tr.ChargeTypeCode %}
+                  {% if code not in m.codes and vf <= dts and (vt is none or dts < vt) %}
+                    {% set m.codes = dict(m.codes, **{code: tr}) %}
+                  {% endif %}
+                {% endfor %}
+                {% set td.by_day = dict(td.by_day, **{d: m.codes}) %}
+              {% endif %}
+            {% endfor %}
             {% set ns = namespace(out=[]) %}
-            {% for r in state_attr('sensor.spot_prices_cache', 'records') or [] %}
-              {% set t = strptime(r.TimeDK, '%Y-%m-%dT%H:%M:%S') %}
-              {% set h = t.hour %}
-              {% set winter = t.month in [10, 11, 12, 1, 2, 3] %}
-              {% if h < 6 %}{% set n1 = 0.088 %}
-              {% elif 17 <= h < 21 %}{% set n1 = 0.792 if winter else 0.344 %}
-              {% else %}{% set n1 = 0.264 if winter else 0.128 %}{% endif %}
+            {% for r in spot_recs %}
+              {% set d = r.TimeDK[:10] %}
+              {% set h = r.TimeDK[11:13] | int %}
+              {% set pkey = 'Price' ~ (h + 1) %}
+              {% set codes = td.by_day.get(d, {}) %}
+              {# Use fetched tariffs when all four codes match; otherwise fall back to 2026 N1/Energinet rates. #}
+              {% if 'CD' in codes and '40000' in codes and '41000' in codes and 'EA-001' in codes %}
+                {% set f = namespace(sum=0.0) %}
+                {% for code in ['CD', '40000', '41000', 'EA-001'] %}
+                  {% set rec = codes[code] %}
+                  {% set v = rec.get(pkey) %}
+                  {% set f.sum = f.sum + ((v if v is not none else rec.get('Price1', 0)) | float(0)) %}
+                {% endfor %}
+                {% set fees = f.sum %}
+              {% else %}
+                {% set winter = (r.TimeDK[5:7] | int) in [10, 11, 12, 1, 2, 3] %}
+                {% if h < 6 %}{% set n1 = 0.088 %}
+                {% elif 17 <= h < 21 %}{% set n1 = 0.792 if winter else 0.344 %}
+                {% else %}{% set n1 = 0.264 if winter else 0.128 %}{% endif %}
+                {% set fees = n1 + 0.115 + 0.008 %}
+              {% endif %}
               {% set spot = r.DayAheadPriceDKK / 1000 %}
-              {% set total = ((spot + n1 + energinet + elafgift + markup) * vat) | round(3) %}
+              {% set total = ((spot + fees + markup) * vat) | round(3) %}
               {% set ns.out = ns.out + [{'start': r.TimeDK, 'spot': spot | round(3), 'total': total}] %}
             {% endfor %}
             {{ ns.out }}
@@ -127,8 +201,32 @@ automation:
         target:
           entity_id: sensor.spot_price_raw
 
+  # Retry tariff fetch when any of the 4 active tariff codes is missing from cache (e.g. startup 429).
+  - id: tariffs_refresh_when_missing
+    alias: Tariffs – refresh when missing
+    triggers:
+      - trigger: time_pattern
+        minutes: "/10"
+    conditions:
+      - >-
+        {% set recs = state_attr('sensor.grid_tariffs_cache', 'records') or [] %}
+        {% set dts = now().strftime('%Y-%m-%dT00:00:00') %}
+        {% set ns = namespace(codes=[]) %}
+        {% for r in recs %}
+          {% if (r.ValidFrom or '') <= dts and (r.ValidTo is none or dts < r.ValidTo) and r.ChargeTypeCode not in ns.codes %}
+            {% set ns.codes = ns.codes + [r.ChargeTypeCode] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.codes | count < 4 }}
+    actions:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.grid_tariffs_raw
+
 recorder:
   exclude:
     entities:
       - sensor.spot_price_raw
       - sensor.spot_prices_cache
+      - sensor.grid_tariffs_raw
+      - sensor.grid_tariffs_cache
