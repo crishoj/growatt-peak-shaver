@@ -50,9 +50,11 @@ input_datetime:
 
 template:
   # ---------- The plans: one per coming 17-21 peak with known prices; recomputed every 15 min ----------
-  # Each plan covers the period from the end of the previous peak (or now) up to its own peak:
-  #   - charge in the cheapest contiguous block inside the inverter's Battery First window, if that pays;
-  #     the block is sized to what the battery is missing now (none if it's already full, e.g. after the night charge)
+  # Each plan covers the period from the end of the previous peak (or now) up to its discharge start:
+  #   - pick the most expensive contiguous ~3 h discharge block (sized to a full battery at typical winter load)
+  #     overlapping 17-21 and starting <= 17:00; stay at 17:00 unless starting earlier beats 17-20 by > 0.05 kr/kWh
+  #   - charge in the cheapest contiguous block inside the inverter's Battery First window before discharge,
+  #     sized to what the battery is missing now (none if already full, e.g. after the night charge)
   #   - hold the charge whenever the price is below hold_below (with hysteresis, see the desired state)
   # plans[0] is the plan in force now; later plans are previews (the dashboard draws them all).
   - trigger:
@@ -66,8 +68,9 @@ template:
     action:
       - variables:
           plans: >-
-            {% set cap = 6.5 %}{% set pw = 4.0 %}{% set eff = 0.85 %}{% set margin = 0.15 %}
-            {% set min_soc = 10 %}{% set min_need = 1.0 %}
+            {% set cap = 6.5 %}{% set pw = 4.0 %}{% set house_kw = 2.0 %}{% set eff = 0.85 %}{% set margin = 0.15 %}
+            {% set min_soc = 10 %}{% set min_need = 1.0 %}{% set early_margin = 0.05 %}
+            {% set dm = ((cap * (100 - min_soc) / 100) / house_kw * 4) | round(0, 'ceil') | int %}
             {# unknown SOC -> assume empty, i.e. plan a full charge as before #}
             {% set soc = states('sensor.growatt_battery_soc') | float(min_soc) %}
             {% set q = state_attr('sensor.electricity_price', 'prices') or [] %}
@@ -81,12 +84,29 @@ template:
             {% for p in q %}{% if p.start[:10] not in nd.days %}{% set nd.days = nd.days + [p.start[:10]] %}{% endif %}{% endfor %}
             {% set out = namespace(plans=[]) %}
             {% for d in nd.days %}
-              {% set ps = d ~ 'T17:00:00' %}{% set pe = d ~ 'T21:00:00' %}
-              {% set peak = q | selectattr('start', '>=', ps) | selectattr('start', '<', pe) | map(attribute='total') | list %}
-              {% if ps > nowk and peak | count == 16 %}
+              {% set p17 = d ~ 'T17:00:00' %}{% set pe = d ~ 'T21:00:00' %}
+              {% set peak = q | selectattr('start', '>=', p17) | selectattr('start', '<', pe) | map(attribute='total') | list %}
+              {% if p17 > nowk and peak | count == 16 %}
                 {% set prev_end = (strptime(d, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d') ~ 'T21:00:00' %}
                 {% set wfrom = [nowk, prev_end] | max %}
-                {% set pavg = (peak | sum) / 16 %}
+                {# optimal contiguous ~3 h discharge window starting <= 17:00 and overlapping 17-21 #}
+                {% set at17 = (peak[:dm] | sum) / dm %}
+                {% set earliest = (strptime(p17, '%Y-%m-%dT%H:%M:%S') - timedelta(minutes=15 * (dm - 1))).strftime('%Y-%m-%dT%H:%M:%S') %}
+                {% set ev = q | selectattr('start', '>=', earliest) | selectattr('start', '<', pe) | list %}
+                {% set ndis = namespace(best=none, start=none) %}
+                {% for i in range(0, (ev | count) - dm + 1) %}
+                  {% set blk = ev[i:i + dm] %}
+                  {% set span = (strptime(blk[-1].start, '%Y-%m-%dT%H:%M:%S') - strptime(blk[0].start, '%Y-%m-%dT%H:%M:%S')).total_seconds() %}
+                  {% if blk[0].start <= p17 and span == (dm - 1) * 900 %}
+                    {% set avg = (blk | map(attribute='total') | sum) / dm %}
+                    {% if ndis.best is none or avg >= ndis.best %}{% set ndis.best = avg %}{% set ndis.start = blk[0].start %}{% endif %}
+                  {% endif %}
+                {% endfor %}
+                {% if ndis.start is not none and ndis.best > at17 + early_margin %}
+                  {% set ps = ndis.start %}{% set pavg = ndis.best %}
+                {% else %}
+                  {% set ps = p17 %}{% set pavg = at17 %}
+                {% endif %}
                 {# only the plan running now knows its starting charge; later plans start from an emptied battery #}
                 {% set start_soc = soc if wfrom == nowk else min_soc %}
                 {% set need = cap * ([100 - start_soc, 0] | max) / 100 %}
@@ -140,6 +160,7 @@ template:
           ok: "{{ current != {} }}"
           profitable: "{{ current.get('profitable', false) }}"
           full: "{{ current.get('full', false) }}"
+          window_start: "{{ current.get('window_start') }}"
           charge_start: "{{ current.get('charge_start') }}"
           charge_end: "{{ current.get('charge_end') }}"
           peak_start: "{{ current.get('peak_start') }}"
@@ -162,10 +183,12 @@ template:
             {% set nowk = now().strftime('%Y-%m-%dT%H:%M:%S') %}
             {% set price = states('sensor.electricity_price') | float(none) %}
             {% if 17 <= now().hour < 21 %}normal
+            {% elif not (p.get('ok', false) and p.get('peak_start')
+                         and (p.get('window_start') or '') <= nowk < p.peak_start) %}normal
             {% elif p.get('profitable', false) and p.charge_start <= nowk < p.charge_end %}charge
             {# hysteresis: start holding below hold_below, keep holding until the price is within hold_band
                of the peak price — avoids flapping (each flip is an inverter write) when prices hover at the threshold #}
-            {% elif p.get('ok', false) and price is not none
+            {% elif price is not none
                     and (price < p.hold_below | float(0)
                          or (this.state == 'hold' and price < p.peak_price | float(0) - 0.05)) %}hold
             {% else %}normal

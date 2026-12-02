@@ -23,6 +23,7 @@ const DEFAULTS = {
   capacity_kwh: 6.5, // usable kWh per 100 % SOC (measured)
   charge_kw: 4.0,    // grid charge power (measured)
   house_kw: 2.0,     // typical winter consumption the battery covers when in use
+  efficiency: 0.85,  // round-trip efficiency (matches eff in battery_control.yaml)
   min_soc: 10,
   hold_band: 0.05,   // keep holding until the price is within this much of the peak price (hysteresis, as in the backend)
   compact: false,
@@ -255,7 +256,7 @@ class BatteryBaseCard extends HTMLElement {
     const sum = { chargeKwh: 0, chargeCost: 0, useKwh: 0, useValue: 0 };
     rows.forEach((r, i) => {
       const d = (((rows[i + 1]?.soc ?? r.soc) - r.soc) / 100) * c.capacity_kwh;
-      if (r.state === "charge" && d > 0) { sum.chargeKwh += d; sum.chargeCost += d * r.price; }
+      if (r.state === "charge" && d > 0) { const gridKwh = d / c.efficiency; sum.chargeKwh += gridKwh; sum.chargeCost += gridKwh * r.price; }
       if (r.state === "use" && d < 0) { sum.useKwh += -d; sum.useValue += -d * r.price; }
     });
     return { rows, sum, ctx };
@@ -303,7 +304,7 @@ class BatteryPlanCard extends BatteryBaseCard {
       this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">${this.t("no_prices")}</div></ha-card>`;
       return;
     }
-    const maxP = Math.max(...rows.map((r) => r.price)) * 1.08;
+    const maxP = Math.max(1, ...rows.map((r) => r.price)) * 1.08;
     const bw = pw / rows.length;
     const hourStep = narrow && 12 * bw < 36 ? 6 : 3; // hour labels every 3 h, or 6 h when they would crowd
     const x = (i) => L + i * bw;
@@ -313,7 +314,7 @@ class BatteryPlanCard extends BatteryBaseCard {
     let bars = "", labels = "", grid = "";
     rows.forEach((r, i) => {
       const y = yP(r.price);
-      bars += `<rect x="${x(i) + 0.4}" y="${y}" width="${Math.max(bw - 0.8, 0.5)}" height="${T + ph - y}" fill="${COLORS[r.state]}"/>`;
+      bars += `<rect x="${x(i) + 0.4}" y="${Math.min(y, T + ph)}" width="${Math.max(bw - 0.8, 0.5)}" height="${Math.max(0, T + ph - y)}" fill="${COLORS[r.state]}"/>`;
       if (r.t.getMinutes() === 0 && r.t.getHours() % hourStep === 0) {
         labels += `<text x="${x(i)}" y="${H - B + 16}" class="ax" text-anchor="middle">${pad(r.t.getHours())}</text>`;
         grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${T + ph}" class="grid"/>`;
@@ -323,9 +324,13 @@ class BatteryPlanCard extends BatteryBaseCard {
         labels += `<text x="${x(i) + 3}" y="${T - 5}" class="ax small">${this.t("tomorrow")}</text>`;
       }
     });
-    for (const p of [0, 1, 2, 3, 4, 5].filter((v) => v <= maxP)) {
+    const rawStep = maxP / 6;
+    const mag = 10 ** Math.floor(Math.log10(rawStep));
+    const norm = rawStep / mag;
+    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+    for (let p = 0; p <= maxP + 1e-9; p = Math.round((p + step) * 1e6) / 1e6) {
       grid += `<line x1="${L}" x2="${L + pw}" y1="${yP(p)}" y2="${yP(p)}" class="grid"/>`;
-      labels += `<text x="${L - 5}" y="${yP(p) + 4}" class="ax" text-anchor="end">${p}</text>`;
+      labels += `<text x="${L - 5}" y="${yP(p) + 4}" class="ax" text-anchor="end">${Number.isInteger(p) ? p : this.num(p, 1)}</text>`;
     }
     for (const s of [0, 50, 100]) {
       labels += `<text x="${L + pw + 5}" y="${yS(s) + 4}" class="ax soc">${s}%</text>`;
@@ -402,7 +407,12 @@ class BatteryPlanText extends BatteryBaseCard {
       for (let j = i; j < rows.length && pred(rows[j]); j++) out.push(rows[j]);
       return out;
     };
-    const atPeak = (r) => r.t.getHours() >= 17 && r.t.getHours() < 21;
+    const atPeak = (r) => {
+      const h = r.t.getHours();
+      if (h >= 17 && h < 21) return true;
+      const k = key(r.t);
+      return ctx.plans.some((p) => p.peak_start <= k && k < `${p.peak_day}T21:00:00`);
+    };
     const use = firstBlock((r) => r.state === "use" && atPeak(r));
     const charge = firstBlock((r) => r.state === "charge");
     const chargeEnd = charge.length ? rows.indexOf(charge[charge.length - 1]) + 1 : -1;
@@ -434,9 +444,9 @@ class BatteryPlanText extends BatteryBaseCard {
       if (charge.length) items.push([charge[0].t, this.t("plan_charge", { day: dayWord(charge[0].t), range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) })]);
       items.sort((a, b) => a[0] - b[0]).forEach(([, l]) => lines.push(l));
       if (!charge.length) lines.push(this.t(ctx.plan.full ? "already_full" : "not_profitable"));
-      // saving of the cycle with the charge: its cost vs the value of the energy at the following peak
+      // saving of the cycle with the charge: its grid cost (incl. round-trip loss) vs the value at the following peak
       const delta = (r) => (((rows[rows.indexOf(r) + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
-      const cost = charge.reduce((x, r) => x + Math.max(0, delta(r)) * r.price, 0);
+      const cost = charge.reduce((x, r) => x + (Math.max(0, delta(r)) / this._config.efficiency) * r.price, 0);
       const value = useAfterCharge.reduce((x, r) => x + Math.max(0, -delta(r)) * r.price, 0);
       if (cost > 0 && value - cost > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(value - cost, 0) })}</span>`);
     }
