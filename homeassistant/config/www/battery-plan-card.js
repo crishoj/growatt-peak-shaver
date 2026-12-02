@@ -314,7 +314,8 @@ class BatteryPlanCard extends BatteryBaseCard {
     let bars = "", labels = "", grid = "";
     rows.forEach((r, i) => {
       const y = yP(r.price);
-      bars += `<rect x="${x(i) + 0.4}" y="${Math.min(y, T + ph)}" width="${Math.max(bw - 0.8, 0.5)}" height="${Math.max(0, T + ph - y)}" fill="${COLORS[r.state]}"/>`;
+      const tip = `${hm(r.t)}–${hm(plus15(r.t))} · ${this.money(r.price)} · ${Math.round(r.soc)}%`;
+      bars += `<rect x="${x(i) + 0.4}" y="${Math.min(y, T + ph)}" width="${Math.max(bw - 0.8, 0.5)}" height="${Math.max(0, T + ph - y)}" fill="${COLORS[r.state]}"><title>${tip}</title></rect>`;
       if (r.t.getMinutes() === 0 && r.t.getHours() % hourStep === 0) {
         labels += `<text x="${x(i)}" y="${H - B + 16}" class="ax" text-anchor="middle">${pad(r.t.getHours())}</text>`;
         grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${T + ph}" class="grid"/>`;
@@ -367,7 +368,7 @@ class BatteryPlanCard extends BatteryBaseCard {
         .ax { font: 11px sans-serif; fill: var(--secondary-text-color); }
         .small { font-size: 10px; }
         .soc { fill: #b59a00; }
-        .socnow { font-weight: 600; fill: #8d7a00; font-size: 12px; }
+        .socnow { font-weight: 600; fill: #b59a00; font-size: 12px; paint-order: stroke; stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 3px; stroke-linejoin: round; }
         .grid { stroke: var(--divider-color); stroke-width: 0.6; }
         .midnight { stroke: var(--secondary-text-color); stroke-dasharray: 3 3; }
         .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 4px 2px; font-size: 0.85em; color: var(--secondary-text-color); }
@@ -481,11 +482,13 @@ class BatteryStatusCard extends BatteryBaseCard {
       : dis > 30 ? this.t("st_discharging", { kw: this.kw(dis) }) : this.t("st_idle");
     const gridTxt = imp > 30 ? this.t("st_import", { kw: this.kw(imp) })
       : exp > 30 ? this.t("st_export", { kw: this.kw(exp) }) : this.t("st_grid_none");
+    const pv = n("pv_power");
+    const pvTxt = pv >= 1000 ? this.kw(pv) : `${Math.round(pv)} W`;
     const parts = [
       `🔋 <b>${Math.round(n("soc"))} %</b> · ${battery}`,
       `🏠 ${this.t("st_house", { kw: this.kw(n("house_power")) })}`,
       `🔌 ${gridTxt}`,
-      `☀️ ${Math.round(n("pv_power"))} W`,
+      `☀️ ${pvTxt}`,
       `💰 ${this.t("st_price", { price: this.money(n("price")) })}`,
     ];
     this.shadowRoot.innerHTML = `
