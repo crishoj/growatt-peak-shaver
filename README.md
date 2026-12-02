@@ -9,7 +9,8 @@ battery when power is cheap — good for the bill, and a small contribution to b
 > ⚠️ **This writes to a live inverter.** Tested only on a Growatt **SPH 10000TL3 BH-UP** with
 > 3× ARK 2.5H-A1 battery modules. Use at your own risk.
 
-<img width="945" height="441" alt="image" src="https://github.com/user-attachments/assets/4f7bdba2-3c86-471d-bdfa-0ff0aefa6afc" />
+<img width="964" height="441" alt="image" src="https://github.com/user-attachments/assets/aa0319b1-ee4d-4c9f-a6d7-18d82ec93252" />
+
 
 
 *Full documentation (setup, register map, findings) is coming.*
