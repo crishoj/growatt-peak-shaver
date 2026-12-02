@@ -42,12 +42,14 @@ views:
       - type: grid
         cards:
           - type: history-graph
-            title: Elpris
+            title: Strømforbrug
             hours_to_show: 24
             grid_options: {columns: full}
             entities:
-              - entity: sensor.electricity_price
-                name: Elpris
+              - entity: sensor.growatt_house_consumption
+                name: Huset
+              - entity: sensor.growatt_grid_import_power
+                name: Fra nettet
 
   - title: Besparelse
     path: besparelse
@@ -61,8 +63,10 @@ views:
             grid_options: {columns: full, rows: auto}
             content: >-
               {%- macro kr(e) %}{{ ('%.0f' | format(states(e) | float(0))) }} kr{%- endmacro -%}
+              {%- set d = states('sensor.battery_saving_daily') | float(0) -%}
               {%- set y = state_attr('sensor.battery_saving_daily', 'last_period') | float(none) -%}
-              💰 **Sparet med batteriet:** {{ kr('sensor.battery_saving_daily') }} i dag
+              💰 **Sparet med batteriet:** {{ '%.0f' | format(0 if d | abs < 0.5 else d) }} kr i dag
+              {%- if d < -0.5 and now().hour < 21 %} (indtil afladning){%- endif %}
               {%- if y is not none %} · {{ '%.0f' | format(y) }} kr i går{%- endif %}
               · {{ kr('sensor.battery_saving_monthly') }} denne måned · {{ kr('sensor.battery_saving_total') }} i alt
       - type: grid
@@ -97,32 +101,53 @@ views:
     type: panel
     cards:
       - type: markdown
-        title: Elpris de næste timer
+        title: Elpris de næste 24 timer
         grid_options: {columns: full, rows: auto}
         content: |
           {%- set nowh = now().strftime('%Y-%m-%dT%H') -%}
           {%- set q = (state_attr('sensor.electricity_price', 'prices') or []) | selectattr('start', '>=', nowh) | list -%}
-          {%- set cs = state_attr('sensor.battery_plan', 'charge_start') or '' -%}
-          {%- set ce = state_attr('sensor.battery_plan', 'charge_end') or '' -%}
-          {%- set planned = state_attr('sensor.battery_plan', 'profitable') and is_state('input_select.battery_mode', 'auto') -%}
-          {%- set ns = namespace(rows=[]) -%}
-          {%- for i in range(0, q | count, 4) -%}
-            {%- set chunk = q[i:i+4] -%}
-            {%- set charging = planned and (chunk | selectattr('start', '>=', cs) | selectattr('start', '<', ce) | list | count) > 0 -%}
-            {%- set avg = (chunk | map(attribute='total') | sum) / (chunk | count) -%}
-            {%- set ns.rows = ns.rows + [[q[i].start[11:13], avg, charging, 17 <= q[i].start[11:13] | int < 21]] -%}
+          {%- set plans = state_attr('sensor.battery_plan', 'plans') or [] -%}
+          {%- set auto = is_state('input_select.battery_mode', 'auto') -%}
+          {%- set soc = states('sensor.growatt_battery_soc') | float(0) -%}
+          {%- set ns = namespace(hours=[], rows=[]) -%}
+          {%- for p in q -%}
+            {%- set hk = p.start[:13] -%}
+            {%- if hk not in ns.hours %}{% set ns.hours = ns.hours + [hk] %}{% endif -%}
           {%- endfor -%}
-          {%- set rows = ns.rows[:12] -%}
+          {%- for hk in ns.hours[:24] -%}
+            {%- set chunk = q | selectattr('start', 'search', '^' ~ hk) | list -%}
+            {%- set avg = (chunk | map(attribute='total') | sum) / (chunk | count) -%}
+            {%- set st = namespace(chg=false, use=false) -%}
+            {%- if auto -%}
+              {%- for pl in plans -%}
+                {%- if pl.profitable and (chunk | selectattr('start', '>=', pl.charge_start) | selectattr('start', '<', pl.charge_end) | list | count) > 0 -%}
+                  {%- set st.chg = true -%}
+                {%- endif -%}
+                {%- set pend = (strptime(pl.peak_start, '%Y-%m-%dT%H:%M:%S') + timedelta(hours=3)).strftime('%Y-%m-%dT%H:%M:%S') -%}
+                {%- if (pl.profitable or soc > 20) and (chunk | selectattr('start', '>=', pl.peak_start) | selectattr('start', '<', pend) | list | count) > 0 -%}
+                  {%- set st.use = true -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {%- if not st.use and soc > 12 and hk[:10] == now().strftime('%Y-%m-%d') and 17 <= hk[11:13] | int < 20 -%}
+                {%- set st.use = true -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- set ns.rows = ns.rows + [[hk[11:13], avg, st.chg, st.use]] -%}
+          {%- endfor -%}
+          {%- set rows = ns.rows -%}
           {%- if rows -%}
           {%- set vals = rows | map(attribute=1) | list -%}
           {%- set lo = vals | min -%}{%- set hi = vals | max -%}
-          |{% for r in rows %} {{ r[0] }} |{% endfor %}
-          |{% for r in rows %}:-:|{% endfor %}
-          |{% for r in rows %}{% set pos = (r[1] - lo) / ((hi - lo) or 1) %} {{ '🟩' if pos < 0.33 else ('🟥' if pos > 0.66 else '🟨') }} |{% endfor %}
-          |{% for r in rows %} {{ ('%.2f' % r[1]) | replace('.', ',') }} |{% endfor %}
-          |{% for r in rows %} {{ '⚡' if r[2] else ('🔋' if r[3] and planned else '') }} |{% endfor %}
+          {%- set mid = ((rows | count) + 1) // 2 if (rows | count) > 12 else (rows | count) -%}
+          {%- for grp in ([rows[:mid], rows[mid:]] if (rows | count) > 12 else [rows]) %}
+          |{% for r in grp %} {{ '**' ~ r[0] ~ '**' if r[0] == '00' else r[0] }} |{% endfor %}
+          |{% for r in grp %}:-:|{% endfor %}
+          |{% for r in grp %}{% set pos = (r[1] - lo) / ((hi - lo) or 1) %} {{ '🟩' if pos < 0.33 else ('🟥' if pos > 0.66 else '🟨') }} |{% endfor %}
+          |{% for r in grp %} {{ ('%.2f' % r[1]) | replace('.', ',') }} |{% endfor %}
+          |{% for r in grp %} {{ '⚡' if r[2] else ('🔋' if r[3] else '') }} |{% endfor %}
+          {% endfor -%}
           {%- else -%}
           Ingen priser endnu.
           {%- endif %}
 
-          Kl. øverst · kr/kWh inkl. afgifter og moms · ⚡ lader fra elnettet · 🔋 batteriet bruges
+          Kl. øverst (**00** = midnat) · kr/kWh inkl. afgifter og moms · ⚡ lader fra elnettet · 🔋 batteriet bruges

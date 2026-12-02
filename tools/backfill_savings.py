@@ -18,13 +18,16 @@ Usage on the Pi (paths are the defaults):
 """
 import argparse
 import json
+import os
 import sqlite3
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-CONFIG = "/home/christian/homeassistant/config"
+_HOME = Path(f"/home/{os.environ['SUDO_USER']}") if os.environ.get("SUDO_USER") else Path.home()
+CONFIG = os.environ.get("HA_CONFIG", str(_HOME / "homeassistant/config"))
 DB = f"{CONFIG}/home-assistant_v2.db"
 RESTORE = f"{CONFIG}/.storage/core.restore_state"
 TZ = ZoneInfo("Europe/Copenhagen")

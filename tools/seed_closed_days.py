@@ -1,13 +1,16 @@
 """One-off: give sensor.battery_saving_closed_days the hourly statistics of sensor.battery_saving_total
 up to local midnight today, so the per-day savings chart keeps its finished days.
 Run on the Pi with Home Assistant STOPPED:  sudo python3 -I seed_closed_days.py [--dry-run]"""
+import os
 import sqlite3
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-DB = "/home/christian/homeassistant/config/home-assistant_v2.db"
+_HOME = Path(f"/home/{os.environ['SUDO_USER']}") if os.environ.get("SUDO_USER") else Path.home()
+DB = os.environ.get("HA_DB", str(_HOME / "homeassistant/config/home-assistant_v2.db"))
 SRC, DST = "sensor.battery_saving_total", "sensor.battery_saving_closed_days"
 midnight = datetime.now(ZoneInfo("Europe/Copenhagen")).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
