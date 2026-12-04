@@ -52,19 +52,24 @@ template:
 
   # The saving total as of the end of each finished day, for the "per day" bar chart. A day's charge is paid
   # at night and earned back at the evening peak, so the live total shows today as negative until the
-  # evening; this one only moves at 23:59:30, so today's bar stays empty until the day is done.
+  # evening; this one only moves in the last 10 minutes of the day (23:50-23:59), so today's bar stays empty
+  # until the day is done. Using a 5-minute time_pattern + condition instead of a single-shot `at: "23:59:30"`
+  # makes it immune to NTP clock jumps after a Pi reboot (the Pi has no RTC; single-shot time triggers run on
+  # monotonic time and can fire late, spilling past midnight into the next day's statistics bucket).
   # Its statistics before 2026-11-19 were copied from sensor.battery_saving_total (one-off, HA stopped).
   - trigger:
-      - trigger: time
-        at: "23:59:30"
+      - trigger: time_pattern
+        minutes: "/5"
+    condition:
+      - "{{ now().hour == 23 and now().minute >= 50 }}"
+      - "{{ has_value('sensor.battery_saving_total') }}"
     sensor:
       - name: Battery saving closed days
         unique_id: battery_saving_closed_days
         unit_of_measurement: DKK
         device_class: monetary
         state_class: total
-        state: >-
-          {{ states('sensor.battery_saving_total') if has_value('sensor.battery_saving_total') else this.state }}
+        state: "{{ states('sensor.battery_saving_total') }}"
 
 sensor:
   - platform: integration
