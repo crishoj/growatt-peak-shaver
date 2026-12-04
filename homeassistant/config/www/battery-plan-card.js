@@ -47,6 +47,7 @@ const DEFAULT_ENTITIES = {
   pv_power: "sensor.growatt_pv_power",
   window_start: "sensor.growatt_battery_first_slot1_start_raw",
   window_end: "sensor.growatt_battery_first_slot1_end_raw",
+  saving_daily: "sensor.battery_saving_daily",
 };
 
 const STRINGS = {
@@ -66,10 +67,20 @@ const STRINGS = {
     waiting: "Venter på elpriser …",
     not_profitable: "Ingen opladning fra elnettet planlagt – prisforskellen er for lille.",
     already_full: "Batteriet er fuldt – ingen opladning nødvendig.",
-    day_tonight: "i nat ", day_tomorrow: "i morgen ", day_today: "",
-    plan_charge: "Lader {day}{range}, når strømmen er billigst ({price})",
-    plan_use: "Bruger strømmen {day}{range}, når den er dyrest ({price})",
-    saving: "Forventet besparelse ca. {amount}",
+    plan_charge: "Lader {range}, når strømmen er billigst ({price})",
+    plan_charge_until: "Lader til kl. {end}, når strømmen er billigst ({price})",
+    plan_use: "Bruger strømmen {range}, når den er dyrest ({price})",
+    plan_use_until: "Bruger strømmen til kl. {end}, når den er dyrest ({price})",
+    saving_today: "Forventet besparelse i dag ca. {amount}",
+    saved_today: "Sparet i dag: {amount}",
+    day_today: "I dag", day_tomorrow: "I morgen",
+    day_charge: "lader {range} ({price})",
+    day_charge_until: "lader til kl. {end} ({price})",
+    day_use: "bruges {range} ({price})",
+    day_use_until: "bruges til kl. {end} ({price})",
+    day_saving: "sparer ca. {amount}",
+    day_saved: "sparet {amount}",
+    day_not_profitable: "ingen opladning – prisforskellen er for lille",
     summary_cycle: "Lader {kwh} kWh for ca. {cost} · bruges når strømmen koster ca. {value} · besparelse ca. <b>{net}</b>",
     summary_use: "Batteriet dækker ca. {kwh} kWh (værdi ca. {value})",
     summary_none: "Ingen planlagt opladning",
@@ -95,10 +106,20 @@ const STRINGS = {
     waiting: "Waiting for prices …",
     not_profitable: "No charging from the grid planned – the price difference is too small.",
     already_full: "The battery is full – no charging needed.",
-    day_tonight: "tonight ", day_tomorrow: "tomorrow ", day_today: "",
-    plan_charge: "Charging {day}{range}, when power is cheapest ({price})",
-    plan_use: "Using it {day}{range}, when power is most expensive ({price})",
-    saving: "Expected saving approx. {amount}",
+    plan_charge: "Charging {range}, when power is cheapest ({price})",
+    plan_charge_until: "Charging until {end}, when power is cheapest ({price})",
+    plan_use: "Using it {range}, when power is most expensive ({price})",
+    plan_use_until: "Using it until {end}, when power is most expensive ({price})",
+    saving_today: "Expected saving today approx. {amount}",
+    saved_today: "Saved today: {amount}",
+    day_today: "Today", day_tomorrow: "Tomorrow",
+    day_charge: "charges {range} ({price})",
+    day_charge_until: "charges until {end} ({price})",
+    day_use: "used {range} ({price})",
+    day_use_until: "in use until {end} ({price})",
+    day_saving: "saving approx. {amount}",
+    day_saved: "saved {amount}",
+    day_not_profitable: "no charging – price difference is too small",
     summary_cycle: "Charges {kwh} kWh for approx. {cost} · used when power costs approx. {value} · saving approx. <b>{net}</b>",
     summary_use: "The battery covers approx. {kwh} kWh (worth approx. {value})",
     summary_none: "No charging planned",
@@ -130,8 +151,8 @@ const COLORS = {
 const NARROW = 600;
 const QUARTER_H = 0.25;
 const pad = (n) => String(n).padStart(2, "0");
-const key = (d) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const key = (d) => `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
 const parseLocal = (s) => new Date(String(s).replace(" ", "T"));
 const hm = (t) => `${pad(t.getHours())}:${pad(t.getMinutes())}`;
 const plus15 = (t) => new Date(t.getTime() + 15 * 60 * 1000);
@@ -250,12 +271,12 @@ class BatteryBaseCard extends HTMLElement {
       if (st === "charge" && startSoc >= 100) shown = "hold";
       if (st === "hold" && empty) shown = "normal"; // holding an empty battery isn't saving anything
       if (st === "normal") shown = empty ? "normal" : "use";
-      return { t, price: p.total, state: shown, soc: startSoc };
+      return { t, day: p.start.slice(0, 10), price: p.total, state: shown, soc: startSoc, endSoc: soc };
     });
 
     const sum = { chargeKwh: 0, chargeCost: 0, useKwh: 0, useValue: 0 };
-    rows.forEach((r, i) => {
-      const d = (((rows[i + 1]?.soc ?? r.soc) - r.soc) / 100) * c.capacity_kwh;
+    rows.forEach((r) => {
+      const d = ((r.endSoc - r.soc) / 100) * c.capacity_kwh;
       if (r.state === "charge" && d > 0) { const gridKwh = d / c.efficiency; sum.chargeKwh += gridKwh; sum.chargeCost += gridKwh * r.price; }
       if (r.state === "use" && d < 0) { sum.useKwh += -d; sum.useValue += -d * r.price; }
     });
@@ -388,7 +409,7 @@ class BatteryPlanCard extends BatteryBaseCard {
 // ---------------------------------------------------------------------------------------------------------------
 class BatteryPlanText extends BatteryBaseCard {
   get watched() {
-    return [...super.watched, "contact", "window_start", "window_end"];
+    return [...super.watched, "contact", "window_start", "window_end", "saving_daily"];
   }
 
   render() {
@@ -398,14 +419,16 @@ class BatteryPlanText extends BatteryBaseCard {
     const planState = this.st("plan")?.state;
     const contact = this.st("contact")?.state || "";
     const paused = Number(this.st("writes")?.state) >= 12;
+    const dailyRaw = this.st("saving_daily")?.state;
+    const dailyVal = dailyRaw != null && !["unknown", "unavailable"].includes(dailyRaw) ? Number(dailyRaw) : NaN;
+    const hasDaily = Number.isFinite(dailyVal);
+
     const avg = (rs) => rs.reduce((x, r) => x + r.price, 0) / rs.length;
-    // What happens next, in time order: the first battery use at a peak and the first grid charge
-    // (which may belong to the next cycle), plus the saving of the cycle that contains that charge.
-    const firstBlock = (pred, from = 0) => {
-      const i = rows.findIndex((r, k) => k >= from && pred(r));
+    const firstBlock = (list, pred) => {
+      const i = list.findIndex(pred);
       if (i < 0) return [];
       const out = [];
-      for (let j = i; j < rows.length && pred(rows[j]); j++) out.push(rows[j]);
+      for (let j = i; j < list.length && pred(list[j]); j++) out.push(list[j]);
       return out;
     };
     const atPeak = (r) => {
@@ -414,42 +437,96 @@ class BatteryPlanText extends BatteryBaseCard {
       const k = key(r.t);
       return ctx.plans.some((p) => p.peak_start <= k && k < `${p.peak_day}T21:00:00`);
     };
-    const use = firstBlock((r) => r.state === "use" && atPeak(r));
-    const charge = firstBlock((r) => r.state === "charge");
-    const chargeEnd = charge.length ? rows.indexOf(charge[charge.length - 1]) + 1 : -1;
-    const useAfterCharge = charge.length ? firstBlock((r) => r.state === "use" && atPeak(r), chargeEnd) : [];
-    // "tonight" for small hours after a peak, "tomorrow" for later the next day, nothing for today
-    const today = new Date().toDateString();
-    const dayWord = (t) => {
-      if (t.toDateString() === today) return this.t("day_today");
-      return this.t(t.getHours() < 7 ? "day_tonight" : "day_tomorrow");
+    const now = new Date();
+    const todayStr = ymd(now);
+    const tomorrowStr = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+    const planToday = ctx.plans.find((p) => p.peak_day === todayStr);
+    const planTomorrow = ctx.plans.find((p) => p.peak_day === tomorrowStr);
+    const hasTomorrow = Boolean(planTomorrow);
+
+    const summarizeDay = (dayRows, isToday) => {
+      const charge = firstBlock(dayRows, (r) => r.state === "charge");
+      const peakUse = firstBlock(dayRows, (r) => r.state === "use" && atPeak(r));
+      const use = peakUse.length ? peakUse : firstBlock(dayRows, (r) => r.state === "use");
+      let chargeCost = 0, useValue = 0;
+      dayRows.forEach((r) => {
+        const d = ((r.endSoc - r.soc) / 100) * this._config.capacity_kwh;
+        if (r.state === "charge" && d > 0) chargeCost += (d / this._config.efficiency) * r.price;
+        if (r.state === "use" && d < 0) useValue += -d * r.price;
+      });
+      // For today, combine actual savings accrued so far with simulated remaining charge/discharge.
+      let saving = null;
+      if (isToday && hasDaily) saving = dailyVal + useValue - chargeCost;
+      else if (chargeCost > 0) saving = useValue - chargeCost;
+      return { charge, use, chargeCost, useValue, saving, hasActivity: charge.length > 0 || use.length > 0 };
+    };
+
+    const blockText = (blk, keyRange, keyUntil) => {
+      const end = plus15(blk[blk.length - 1].t);
+      const price = this.money(avg(blk));
+      return blk[0] === rows[0]
+        ? this.t(keyUntil, { end: hm(end), price })
+        : this.t(keyRange, { range: this.range(blk[0].t, end), price });
     };
 
     let head;
-    if (st === "charge") head = this.t("head_charge");
-    else if (st === "hold") head = this.t(ctx.mode === "auto" && new Date().getHours() < 17 ? "head_hold_tonight" : "head_hold");
-    else head = this.t(soc > this._config.min_soc + 1 ? "head_covering" : "head_empty");
+    const hasCharge = soc > this._config.min_soc + 1;
+    if (st === "charge" && (ctx.mode === "charge" || soc < 100)) head = this.t("head_charge");
+    else if ((st === "hold" || st === "charge") && (ctx.mode === "hold" || hasCharge)) {
+      head = this.t(ctx.mode === "auto" && now.getHours() < 17 ? "head_hold_tonight" : "head_hold");
+    } else head = this.t(hasCharge ? "head_covering" : "head_empty");
 
     const lines = [];
     if (ctx.mode !== "auto") {
       lines.push(this.t("manual", { mode: this.t(`mode_${ctx.mode}`) }));
-      if (ctx.manualUntil && ctx.manualUntil > new Date()) {
+      if (ctx.manualUntil && ctx.manualUntil > now) {
         const full = ctx.mode === "charge" ? this.t("manual_until_full") : "";
         lines.push(`<span class="dim">${this.t("manual_until", { auto: this.t("mode_auto"), t: hm(ctx.manualUntil) })}${full}</span>`);
       }
-    } else if (planState !== "planned" && planState !== "not_profitable") {
+    } else if (!rows.length && planState !== "planned" && planState !== "not_profitable") {
       lines.push(this.t("waiting"));
+    } else if (hasTomorrow) {
+      // Once tomorrow's prices are available, split into Today and Tomorrow so plans and savings never mix.
+      const formatDay = (labelKey, dayRows, dayPlan, isToday) => {
+        const d = summarizeDay(dayRows, isToday);
+        const label = this.t(labelKey);
+        if (!d.hasActivity) {
+          if (dayPlan && !dayPlan.full && !dayPlan.profitable) return `<b>${label}:</b> ${this.t("day_not_profitable")}`;
+          if (isToday && hasDaily && d.saving !== null && Math.round(d.saving) > 0) {
+            return `<b>${label}:</b> ${this.t("day_saved", { amount: this.money(d.saving, 0) })}`;
+          }
+          return null;
+        }
+        const parts = [];
+        if (d.charge.length) parts.push([d.charge[0].t, blockText(d.charge, "day_charge", "day_charge_until")]);
+        if (d.use.length) parts.push([d.use[0].t, blockText(d.use, "day_use", "day_use_until")]);
+        parts.sort((a, b) => a[0] - b[0]);
+        const savingHtml = d.saving !== null && Math.round(d.saving) > 0
+          ? `<span class="dim"> · ${this.t("day_saving", { amount: this.money(d.saving, 0) })}</span>` : "";
+        return `<b>${label}:</b> ${parts.map(([, txt]) => txt).join(", ")}${savingHtml}`;
+      };
+      const todayLine = formatDay("day_today", rows.filter((r) => r.day === todayStr), planToday, true);
+      const tomorrowLine = formatDay("day_tomorrow", rows.filter((r) => r.day === tomorrowStr), planTomorrow, false);
+      if (todayLine) lines.push(todayLine);
+      if (tomorrowLine) lines.push(tomorrowLine);
     } else {
-      const items = [];
-      if (use.length) items.push([use[0].t, this.t("plan_use", { day: dayWord(use[0].t), range: this.range(use[0].t, plus15(use[use.length - 1].t)), price: this.money(avg(use)) })]);
-      if (charge.length) items.push([charge[0].t, this.t("plan_charge", { day: dayWord(charge[0].t), range: this.range(charge[0].t, plus15(charge[charge.length - 1].t)), price: this.money(avg(charge)) })]);
-      items.sort((a, b) => a[0] - b[0]).forEach(([, l]) => lines.push(l));
-      if (!charge.length) lines.push(this.t(ctx.plan.full ? "already_full" : "not_profitable"));
-      // saving of the cycle with the charge: its grid cost (incl. round-trip loss) vs the value at the following peak
-      const delta = (r) => (((rows[rows.indexOf(r) + 1]?.soc ?? r.soc) - r.soc) / 100) * this._config.capacity_kwh;
-      const cost = charge.reduce((x, r) => x + (Math.max(0, delta(r)) / this._config.efficiency) * r.price, 0);
-      const value = useAfterCharge.reduce((x, r) => x + Math.max(0, -delta(r)) * r.price, 0);
-      if (cost > 0 && value - cost > 0) lines.push(`<span class="dim">${this.t("saving", { amount: this.money(value - cost, 0) })}</span>`);
+      const d = summarizeDay(rows.filter((r) => r.day === todayStr), true);
+      if (!d.hasActivity) {
+        if (planToday && !planToday.full && !planToday.profitable) lines.push(this.t("not_profitable"));
+        else if (hasDaily && d.saving !== null && Math.round(d.saving) > 0) {
+          lines.push(this.t("saved_today", { amount: this.money(d.saving, 0) }));
+        } else if (planState !== "planned" && planState !== "not_profitable") lines.push(this.t("waiting"));
+        else lines.push(this.t(ctx.plan.full ? "already_full" : "not_profitable"));
+      } else {
+        const items = [];
+        if (d.charge.length) items.push([d.charge[0].t, blockText(d.charge, "plan_charge", "plan_charge_until")]);
+        if (d.use.length) items.push([d.use[0].t, blockText(d.use, "plan_use", "plan_use_until")]);
+        items.sort((a, b) => a[0] - b[0]).forEach(([, l]) => lines.push(l));
+        if (!d.charge.length && d.saving === null && planToday?.full) lines.push(this.t("already_full"));
+        if (d.saving !== null && Math.round(d.saving) > 0) {
+          lines.push(`<span class="dim">${this.t("saving_today", { amount: this.money(d.saving, 0) })}</span>`);
+        }
+      }
     }
     const who = contact ? this.t("paused_call", { name: contact }) : this.t("paused_setup");
 
@@ -523,7 +600,7 @@ class BatteryModeCard extends BatteryBaseCard {
           font: inherit; color: var(--primary-text-color); background: var(--ha-card-background, var(--card-background-color));
           border: 1px solid var(--divider-color); border-radius: var(--ha-card-border-radius, 12px);
           padding: 10px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-          gap: 6px; cursor: pointer; min-height: 84px; font-size: 1.05em; line-height: 1.2; text-align: center;
+          gap: 6px; cursor: pointer; min-height: 84px; font-size: 1em; line-height: 1.2; text-align: center;
         }
         button.on { border: 2px solid var(--state-icon-active-color, #fdd835); }
         ha-icon { --mdc-icon-size: 30px; color: var(--state-icon-color, #44739e); }
@@ -560,7 +637,7 @@ class BatteryPanelCard extends HTMLElement {
       <style>
         :host { display: block; container-type: inline-size; }
         .panel { display: flex; flex-direction: column; gap: 8px; }
-        .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: stretch; }
+        .bottom { display: grid; grid-template-columns: min(45%, 390px) 1fr; gap: 8px; align-items: stretch; }
         /* Phones: one column, and what is happening (the plan text) before the graph */
         @container (max-width: ${NARROW}px) {
           .bottom { display: contents; }
