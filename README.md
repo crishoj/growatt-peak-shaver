@@ -39,6 +39,7 @@ Four tabs in `kiosk.yaml` (each fits 800×480 without scrolling):
 3. **Battery sizing:** Adjust `cap` (`6.5` kWh usable), `pw` (`4.0` kW charge), `house_kw` (`2.0` kW), and `eff` (`0.85`) in `battery_control.yaml` and the matching `DEFAULTS` in `battery-plan-card.js`.
 4. **Hardware:** Tested with a Growatt SPH 10000TL3 BH-UP, 3× ARK 2.5H-A1, a USB-to-RS485 (FTDI) adapter on port `485-3`, and a Raspberry Pi running Home Assistant in Docker (touchscreen optional).
 5. **Deploy:** `./deploy.sh [host]` copies the tracked files, validates the HA config (rolling back on error), restarts HA, reloads the kiosk browser, and prints live states.
+6. **Remote phone access (optional):** `homeassistant/compose.yaml` includes an optional `cloudflared` service (`profiles: [tunnel]`) on a dedicated bridge IP (`172.30.0.2`, gateway `172.30.0.1`) so tunnel traffic never arrives from `127.0.0.1` and cannot match the kiosk's `trusted_networks` auto-login. To enable it, copy `homeassistant/.env.example` to `~/homeassistant/.env` on the Pi with your Cloudflare Tunnel token, point the tunnel's Published application route at `http://172.30.0.1:8123`, gate the hostname with a Cloudflare **mTLS client certificate** (ECC) + WAF Block rule, and enable **Trust X-Forwarded-For** for `172.30.0.2` only under HA **Settings → System → Network → HTTP server → Reverse proxy**. Import the `.p12` bundle into the Home Assistant Companion app and set `Strøm` as the default dashboard for a non-admin user.
 
 ## Layout
 

@@ -1,4 +1,9 @@
 secrets.yaml
+.env
 *.bak*
+*.key
+*.pem
+*.p12
+*.csr
 .DS_Store
 tools/card-preview/states.json

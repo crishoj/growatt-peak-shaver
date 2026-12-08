@@ -16,3 +16,28 @@ services:
       - /dev:/dev
     device_cgroup_rules:
       - "c 188:* rmw"
+
+  # Optional remote access via Cloudflare Tunnel.
+  # Enable on the Pi by creating ~/homeassistant/.env (see .env.example) with
+  # COMPOSE_PROFILES=tunnel and CLOUDFLARE_TUNNEL_TOKEN=<token>.
+  # Runs on a fixed bridge IP (172.30.0.2) instead of host networking so HA never
+  # sees tunnel traffic from 127.0.0.1 (which auto-logs in the touchscreen).
+  cloudflared:
+    profiles: [tunnel]
+    container_name: cloudflared
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      tunnel:
+        ipv4_address: 172.30.0.2
+
+networks:
+  tunnel:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/29
+          gateway: 172.30.0.1
