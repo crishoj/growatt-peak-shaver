@@ -18,11 +18,6 @@ FILES=(
   "homeassistant/compose.yaml:homeassistant/compose.yaml"
   "homeassistant/config/configuration.yaml:homeassistant/config/configuration.yaml"
   "homeassistant/config/kiosk.yaml:homeassistant/config/kiosk.yaml"
-  "homeassistant/config/packages/growatt.yaml:homeassistant/config/packages/growatt.yaml"
-  "homeassistant/config/packages/prices.yaml:homeassistant/config/packages/prices.yaml"
-  "homeassistant/config/packages/battery_control.yaml:homeassistant/config/packages/battery_control.yaml"
-  "homeassistant/config/packages/peak_shaving.yaml:homeassistant/config/packages/peak_shaving.yaml"
-  "homeassistant/config/packages/savings.yaml:homeassistant/config/packages/savings.yaml"
   "homeassistant/config/www/battery-plan-card.js:homeassistant/config/www/battery-plan-card.js"
   "pi/bin/kiosk.sh:bin/kiosk.sh"
   "pi/labwc/autostart:.config/labwc/autostart"
@@ -37,6 +32,9 @@ FILES=(
   "pi/systemd/net-watchdog.service:growatt-peak-shaver/pi/systemd/net-watchdog.service"
   "pi/systemd/net-watchdog.timer:growatt-peak-shaver/pi/systemd/net-watchdog.timer"
 )
+# Every HA package in the repo (one list for copying and for the restart decision below)
+PACKAGES=(homeassistant/config/packages/*.yaml)
+for p in "${PACKAGES[@]}"; do FILES+=("$p:$p"); done
 REQUIRED_SECRETS=(growatt_serial_port kiosk_user_id support_contact)
 
 # Cache-bust the dashboard card: the repo says ?v=dev, the Pi gets the file's content hash.
@@ -69,21 +67,13 @@ def digest(rels, norm_cfg=False):
             b = re.sub(rb"battery-plan-card\.js\?v=[0-9a-zA-Z]+", b"battery-plan-card.js?v=dev", b)
         h.update(rel.encode() + b"\0" + b + b"\0")
     return h.hexdigest()[:16]
-backend = digest([
-    "homeassistant/compose.yaml",
-    "homeassistant/config/configuration.yaml",
-    "homeassistant/config/packages/growatt.yaml",
-    "homeassistant/config/packages/prices.yaml",
-    "homeassistant/config/packages/battery_control.yaml",
-    "homeassistant/config/packages/peak_shaving.yaml",
-    "homeassistant/config/packages/savings.yaml",
-], norm_cfg=True)
+backend = digest(["homeassistant/compose.yaml", "homeassistant/config/configuration.yaml", *sys.argv[2:]], norm_cfg=True)
 card = digest(["homeassistant/config/www/battery-plan-card.js", "homeassistant/config/configuration.yaml"])
 kiosk = digest(["homeassistant/config/kiosk.yaml"])
 print(backend, card, kiosk)'
 
-read -r LOCAL_BACKEND LOCAL_CARD LOCAL_KIOSK <<< "$(python3 -c "$HASH_PY" "$STAGE")"
-read -r REMOTE_BACKEND REMOTE_CARD REMOTE_KIOSK <<< "$(printf '%s\n' "$HASH_PY" | ssh "$HOST" 'sudo python3 - "$HOME"')"
+read -r LOCAL_BACKEND LOCAL_CARD LOCAL_KIOSK <<< "$(python3 -c "$HASH_PY" "$STAGE" "${PACKAGES[@]}")"
+read -r REMOTE_BACKEND REMOTE_CARD REMOTE_KIOSK <<< "$(printf '%s\n' "$HASH_PY" | ssh "$HOST" "sudo python3 - \"\$HOME\" ${PACKAGES[*]}")"
 BACKEND_CHANGED=0; [ "$LOCAL_BACKEND" != "$REMOTE_BACKEND" ] && BACKEND_CHANGED=1
 CARD_CHANGED=0;    [ "$LOCAL_CARD" != "$REMOTE_CARD" ]       && CARD_CHANGED=1
 KIOSK_CHANGED=0;   [ "$LOCAL_KIOSK" != "$REMOTE_KIOSK" ]     && KIOSK_CHANGED=1
