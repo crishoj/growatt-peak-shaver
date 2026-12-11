@@ -1,0 +1,32 @@
+# Home Assistant runs as a plain Docker container, so Settings → Updates never offers core updates.
+# The Version integration fills that gap; it is UI-only, so add it by hand once:
+#   Settings → Devices & services → Add integration → Version → "Docker Hub", channel "stable".
+# Its update_available sensor compares the latest stable image with the running version.
+# The entity ids below come from the device's area (Værksted); adjust them if yours differ.
+automation:
+  - id: ha_update_notice
+    alias: Home Assistant – update notice
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.vaerksted_home_assistant_version_docker_hub_update_available
+        to: ["on", "off"]
+      - trigger: homeassistant
+        event: start
+    actions:
+      - if:
+          - condition: state
+            entity_id: binary_sensor.vaerksted_home_assistant_version_docker_hub_update_available
+            state: "on"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ha_update
+              title: Home Assistant update available
+              message: >-
+                Version {{ states('sensor.vaerksted_home_assistant_version_docker_hub') }} is out.
+                Update on the Pi, outside the 17–21 peak:
+                `cd ~/homeassistant && sudo docker compose pull homeassistant && sudo docker compose up -d`
+        else:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: ha_update
